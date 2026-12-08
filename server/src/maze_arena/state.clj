@@ -4,7 +4,28 @@
 
 (defn new-state []
   (ref {:maze maze/layout
-        :players {}}))
+        :players {}
+        :revision 0
+        :round 0
+        :phase :waiting
+        :deadline 0}))
+
+(defn- enough-players? [players]
+  (= #{:player :bot} (into #{} (map :role) (vals players))))
+
+(defn advance-phase! [world now-ms]
+  (dosync
+    (let [{:keys [players phase deadline]} @world]
+      (cond
+        (and (not= phase :waiting) (not (enough-players? players)))
+        (alter world assoc :phase :waiting :deadline 0)
+
+        (and (= phase :waiting) (enough-players? players))
+        (alter world assoc :phase :preparing :deadline (+ now-ms 15000))
+
+        (and (= phase :preparing) (>= now-ms deadline))
+        (alter world #(-> % (update :round inc)
+                          (assoc :phase :playing :deadline (+ now-ms 300000))))))))
 
 (defn- name-key [name]
   (.toLowerCase ^String name Locale/ROOT))
@@ -16,6 +37,7 @@
       (let [players (:players @world)
             role-count (count (filter #(= role (:role %)) (vals players)))]
         (cond
+          (= :playing (:phase @world)) :round-active
           (contains? players key) :name-taken
           (and (= role :bot) (>= role-count 1)) :bot-exists
           (and (= role :player) (>= role-count 3)) :full

@@ -1,0 +1,100 @@
+(ns maze-arena.network-test
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [maze-arena.network])
+  (:import [java.net InetAddress ServerSocket Socket]))
+
+(defn- send! [writer line]
+  (.write writer (str line "\n"))
+  (.flush writer))
+
+(defn- next-line [reader]
+  (loop []
+    (let [line (.readLine reader)]
+      (if (and line (str/starts-with? line "Время "))
+        (recur)
+        line))))
+
+(defn- block [reader end]
+  (loop [line (next-line reader), lines []]
+    (if line
+      (if (= line end)
+        lines
+        (recur (.readLine reader) (conj lines line)))
+      (throw (ex-info "Connection closed before end of block" {:lines lines})))))
+
+(deftest clients-receive-complete-blocks-in-revision-order
+  (if-let [serve! (ns-resolve 'maze-arena.network 'serve!)]
+    (with-open [server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
+      (let [clock (atom 10)
+            serving (future (serve! server (fn [] @clock)))
+            port (.getLocalPort server)]
+        (try
+          (with-open [alice (Socket. "127.0.0.1" port)
+                      a-in (io/reader alice :encoding "UTF-8")
+                      a-out (io/writer alice :encoding "UTF-8")
+                      bot (Socket. "127.0.0.1" port)
+                      b-in (io/reader bot :encoding "UTF-8")
+                      b-out (io/writer bot :encoding "UTF-8")]
+            (.setSoTimeout alice 3000)
+            (.setSoTimeout bot 3000)
+            (send! a-out "ПОДКЛЮЧИСЬ  КАК\tИГРОК Alice")
+            (is (= "Подключён Alice" (next-line a-in)))
+            (let [snapshot (block a-in "Конец состояния")]
+              (is (= ["Состояние 1 10" "Раунд 0 ожидание 0" "Следующий предмет 0"]
+                     (take 3 snapshot)))
+              (is (= 15 (count (filter #(str/starts-with? % "Строка ") snapshot)))))
+            (send! b-out "подключись как бот Bot")
+            (is (= "Подключён Bot" (next-line b-in)))
+            (is (= "Состояние 2 10" (first (block b-in "Конец состояния"))))
+            (is (= "Обновление 2 10" (first (block a-in "Конец обновления"))))
+            (send! a-out "иди на север")
+            (is (str/starts-with? (next-line a-in) "Ошибка NOT_PLAYING "))
+            (reset! clock 15010)
+            (let [snapshot (block a-in "Конец состояния")
+                  [x y] (->> snapshot
+                             (some #(re-matches #"Игрок Alice игрок (\d+) (\d+) .*" %))
+                             rest
+                             (mapv parse-long))
+                  board (vec (for [line snapshot
+                                   :let [row (re-matches #"Строка \d+ ([.#]+)" line)]
+                                   :when row] (second row)))
+                  [command tx ty] (some (fn [[_ tx ty :as step]]
+                                          (when (= \. (get (get board ty) tx)) step))
+                                        [["иди на север" x (dec y)]
+                                         ["иди на юг" x (inc y)]
+                                         ["иди на запад" (dec x) y]
+                                         ["иди на восток" (inc x) y]])]
+              (is (= "Состояние 3 15010" (first snapshot)))
+              (is (= "Состояние 3 15010" (first (block b-in "Конец состояния"))))
+              (is (= "Время 15010" (.readLine b-in)))
+              (with-open [late (Socket. "127.0.0.1" port)
+                          in (io/reader late :encoding "UTF-8")
+                          out (io/writer late :encoding "UTF-8")]
+                (.setSoTimeout late 3000)
+                (send! out "подключись как игрок Late")
+                (is (str/starts-with? (next-line in) "Ошибка ROUND_ACTIVE "))
+                (is (nil? (.readLine in))))
+              (send! a-out command)
+              (let [update (block a-in "Конец обновления")]
+                (is (= ["Обновление 4 15010"
+                        (str "Игрок Alice игрок " tx " " ty " 0 нет 0 0 0 15510")
+                        (str "Событие Игрок Alice переместился в " tx " " ty)] update))
+                (is (= update (block b-in "Конец обновления"))))
+              (is (= "Команда выполнена 4" (next-line a-in)))
+              (send! a-out command)
+              (is (str/starts-with? (next-line a-in) "Ошибка COOLDOWN "))
+              (send! a-out "покажи карту")
+              (is (= "Состояние 4 15010" (first (block a-in "Конец состояния"))))
+              (send! a-out "покажи результаты")
+              (is (= "Состояние 4 15010" (first (block a-in "Конец состояния"))))
+              (send! a-out "покажи управление")
+              (is (= "Справка" (first (block a-in "Конец справки")))))
+            (send! b-out "выйди из игры")
+            (is (= "До свидания" (next-line b-in)))
+            (is (some #{"Удали игрока Bot"} (block a-in "Конец обновления"))))
+          (finally
+            (.close server)
+            (deref serving 3000 nil)))))
+    (is false "TCP server must expose its accept loop for a bound socket")))
