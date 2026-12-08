@@ -1,68 +1,166 @@
 (ns maze-arena.network
   (:require [clojure.java.io :as io]
-            [clojure.string :as str]
+            [maze-arena.protocol :as protocol]
             [maze-arena.state :as state])
-  (:import [java.net ServerSocket]
-           [java.io IOException]))
+  (:import [java.io BufferedInputStream BufferedWriter IOException]
+           [java.net ServerSocket Socket SocketException]
+           [java.util.concurrent ArrayBlockingQueue Executors TimeUnit]))
 
-(defn- send-line! [writer line]
-  (.write writer (str line "\n"))
-  (.flush writer))
+(defn- close-socket! [^Socket socket]
+  (try (.close socket) (catch IOException _)))
 
-(defn- join-command? [line]
-  (re-matches #"(?iu)подключись(?:[ \t].*)?" (str/trim line)))
+(defn- enqueue! [{:keys [^ArrayBlockingQueue queue socket closing?]} message]
+  (when-not @closing?
+    (when-not (.offer queue message)
+      ;; A stalled connection has a finite backlog of complete messages.
+      (when (compare-and-set! closing? false true)
+        (.clear queue)
+        (.offer queue :done)
+        (future (close-socket! socket))))))
 
-(defn- parse-join [line]
-  (when-let [[_ role name]
-             (re-matches #"(?iu:подключись[ \t]+как[ \t]+(игрок|бот))[ \t]+([A-Za-z0-9_-]{1,16})"
-                         (str/trim line))]
-    {:name name
-     :role (if (= "бот" (str/lower-case role)) :bot :player)}))
-
-(defn- serve-joined! [world reader writer name]
+(defn- write-messages! [{:keys [socket ^ArrayBlockingQueue queue]}]
   (try
-    (send-line! writer (str "Подключён " name))
-    (loop []
-      (when-let [line (.readLine reader)]
-        (send-line! writer
-                    (cond
-                      (str/blank? line) "Ошибка FORMAT Пустая команда"
-                      (join-command? line) "Ошибка ALREADY_JOINED Ты уже подключён"
-                      :else (str "Получено: " line)))
-        (recur)))
-    (finally
-      (state/unregister! world name))))
+    (with-open [^BufferedWriter writer (io/writer socket :encoding "UTF-8")]
+      (loop []
+        (let [message (.take queue)]
+          (when-not (= :done message)
+            (doseq [line message]
+              (.write writer ^String line)
+              (.write writer "\n"))
+            (.flush writer)
+            (recur)))))
+    (catch IOException _)
+    (finally (close-socket! socket))))
 
-(defn- join-client! [world reader writer line]
-  (if-let [{:keys [name role]} (parse-join line)]
-    (case (state/register! world name role)
-      :ok (serve-joined! world reader writer name)
-      :name-taken (send-line! writer "Ошибка NAME_TAKEN Имя уже занято")
-      :full (send-line! writer "Ошибка FULL Все места для игроков заняты")
-      :bot-exists (send-line! writer "Ошибка BOT_EXISTS Бот уже подключён"))
-    (send-line! writer
-                (if (or (str/blank? line) (join-command? line))
-                  "Ошибка FORMAT Ожидается: подключись как игрок или бот и имя"
-                  "Ошибка NOT_JOINED Сначала подключись к игре"))))
+(defn- broadcast! [sessions message]
+  (doseq [session (vals @sessions)]
+    (enqueue! session message)))
 
-(defn handle-client [world client]
-  (let [address (.getRemoteSocketAddress client)]
-    (println "Client connected:" address)
+(defn- change-world! [world action]
+  (dosync
+    (let [before @world
+          result (action)]
+      (when (not= before @world)
+        (alter world update :revision inc))
+      {:before before :after @world :result result})))
+
+(defn- publish! [sessions {:keys [before after]} now-ms]
+  (when (not= (:revision before) (:revision after))
+    (if (not= (:round before) (:round after))
+      (let [snapshot (protocol/snapshot after now-ms)]
+        (broadcast! sessions (conj (pop snapshot)
+                                   (str "Событие Раунд " (:round after) " начался")
+                                   "Конец состояния")))
+      (broadcast! sessions (protocol/update-block before after now-ms)))))
+
+(defn- enqueue-error! [session error]
+  (enqueue! session [(protocol/error-line error)]))
+
+(defn- join! [{:keys [lock world sessions clock]} session {:keys [type name role]}]
+  (locking lock
+    (if (= :join type)
+      (let [now-ms (clock)
+            {:keys [result after] :as change}
+            (change-world! world
+                           #(let [result (state/register! world name role)]
+                              (when (= :ok result) (state/advance-phase! world now-ms))
+                              result))]
+        (if (= :ok result)
+          (do
+            (publish! sessions change now-ms)
+            (enqueue! session (into [(str "Подключён " name)]
+                                    (protocol/snapshot after now-ms)))
+            (swap! sessions assoc (:socket session) session)
+            name)
+          (enqueue-error! session result)))
+      (enqueue-error! session (if (= :format type) :format :not-joined)))))
+
+(defn- disconnect! [{:keys [lock world sessions clock]} session name]
+  (locking lock
+    (let [socket (:socket session)]
+      (when (contains? @sessions socket)
+        (swap! sessions dissoc socket)
+        (let [now-ms (clock)
+              change (change-world! world #(do (state/unregister! world name)
+                                               (state/advance-phase! world now-ms)))]
+          (publish! sessions change now-ms))))))
+
+(defn- command! [{:keys [lock world sessions clock] :as game} session name
+                 {:keys [type direction]}]
+  (locking lock
+    (let [now-ms (clock)]
+      (case type
+        :join (enqueue-error! session :already-joined)
+        :snapshot (enqueue! session (protocol/snapshot @world now-ms))
+        :help (enqueue! session protocol/help-block)
+        :quit (do (disconnect! game session name)
+                  (enqueue! session ["До свидания"]))
+        :move (let [{:keys [result after] :as change}
+                    (change-world! world #(if (= :playing (:phase @world))
+                                           (state/move! world name direction now-ms)
+                                           :not-playing))]
+                (if (= :ok result)
+                  (do (publish! sessions change now-ms)
+                      (enqueue! session [(str "Команда выполнена " (:revision after))]))
+                  (enqueue-error! session result)))
+        (enqueue-error! session type)))))
+
+(defn- handle-client! [game ^Socket socket]
+  (let [session {:socket socket :queue (ArrayBlockingQueue. 128) :closing? (atom false)}
+        sender (future (write-messages! session))]
     (try
-      (with-open [socket client
-                  reader (io/reader socket :encoding "UTF-8")
-                  writer (io/writer socket :encoding "UTF-8")]
-        (when-let [line (.readLine reader)]
-          (join-client! world reader writer line)))
-      (catch IOException e
-        (println "Connection error:" (.getMessage e)))
+      (let [input (BufferedInputStream. (.getInputStream socket))]
+        (when-let [line (protocol/read-command input)]
+          (if (= :format line)
+            (enqueue-error! session :format)
+            (when-let [name (join! game session (protocol/parse-command line))]
+              (try
+                (loop []
+                  (when-let [line (protocol/read-command input)]
+                    (if (= :format line)
+                      (enqueue-error! session :format)
+                      (let [command (protocol/parse-command line)]
+                        (command! game session name command)
+                        (when-not (= :quit (:type command))
+                          (recur))))))
+                (finally (disconnect! game session name)))))))
+      (catch IOException _)
       (finally
-        (println "Client disconnected:" address)))))
+        (enqueue! session :done)
+        (when (= :timeout (deref sender 2000 :timeout))
+          (close-socket! socket)
+          (future-cancel sender))))))
+
+(defn- tick! [{:keys [lock world sessions clock last-time]}]
+  (locking lock
+    (let [now-ms (clock)]
+      (publish! sessions (change-world! world #(state/advance-phase! world now-ms)) now-ms)
+      (when (>= (- now-ms @last-time) 1000)
+        (reset! last-time now-ms)
+        (broadcast! sessions [(str "Время " now-ms)])))))
+
+(defn serve! [^ServerSocket server clock]
+  (let [game {:lock (Object.) :world (state/new-state) :sessions (atom {})
+              :clock clock :last-time (atom 0)}
+        sockets (atom #{})
+        timer (Executors/newSingleThreadScheduledExecutor)]
+    (.scheduleAtFixedRate timer ^Runnable #(tick! game) 0 50 TimeUnit/MILLISECONDS)
+    (try
+      (while (not (.isClosed server))
+        (let [socket (.accept server)]
+          (swap! sockets conj socket)
+          (future
+            (try (handle-client! game socket)
+                 (finally (swap! sockets disj socket))))))
+      (catch SocketException error
+        (when-not (.isClosed server) (throw error)))
+      (finally
+        (.shutdownNow timer)
+        (doseq [socket @sockets]
+          (close-socket! socket))))))
 
 (defn start-server [port]
-  (let [world (state/new-state)]
+  (let [started (System/nanoTime)]
     (with-open [server (ServerSocket. port)]
-      (println "Server listening on port" port)
-      (while true
-        (let [client (.accept server)]
-          (future (handle-client world client)))))))
+      (println "Server listening on port" (.getLocalPort server))
+      (serve! server #(quot (- (System/nanoTime) started) 1000000)))))
