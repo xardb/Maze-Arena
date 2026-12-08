@@ -5,8 +5,9 @@
 (deftest movement-cooldown-is-per-player-and-starts-only-after-a-step
   (let [world (state/new-state)]
     (dosync
-      (alter world assoc :players {"alice" {:position [3 3]}
-                                   "bob" {:position [5 3]}}))
+      (alter world assoc :phase :playing
+             :players {"alice" {:position [3 3]}
+                       "bob" {:position [5 3]}}))
     (is (= :blocked (state/move! world "Alice" :north 100)))
     (is (= :ok (state/move! world "Alice" :east 100)))
     (is (= :ok (state/move! world "BOB" :west 100)))
@@ -14,3 +15,49 @@
     (is (= [4 3] (get-in @world [:players "alice" :position])))
     (is (= :ok (state/move! world "Alice" :east 600)))
     (is (= [5 3] (get-in @world [:players "alice" :position])))))
+
+(deftest competing-steps-award-a-treasure-once
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing
+                          :maze ["....."]
+                          :treasures {[1 0] 5}
+                          :players {"alice" {:name "Alice" :role :player :position [0 0] :score 0}
+                                    "bob" {:name "Bob" :role :bot :position [2 0] :score 0}}))
+        start (promise)
+        alice (future @start (state/move! world "Alice" :east 100))
+        bob (future @start (state/move! world "Bob" :west 100))]
+    (deliver start true)
+    (is (= [:ok :ok] [@alice @bob]))
+    (is (= [0 5] (sort (map :score (vals (:players @world))))))
+    (is (not (contains? (:treasures @world) [1 0])))
+    (is (= 3 (count (:treasures @world))))
+    (state/advance-phase! world 101)
+    (is (= #{[0 0] [2 0] [3 0] [4 0]} (set (keys (:treasures @world)))))))
+
+(deftest winning-step-keeps-the-score-and-ends-the-round
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :round 1
+                          :maze ["..."]
+                          :treasures {[1 0] 5}
+                          :players {"alice" {:name "Alice" :position [0 0] :score 27}}))]
+    (is (= :ok (state/move! world "Alice" :east 100)))
+    (is (= 32 (get-in @world [:players "alice" :score])))
+    (is (= {:phase :results :deadline 15100 :winners ["Alice"]}
+           (select-keys @world [:phase :deadline :winners])))
+    (is (= :not-playing (state/move! world "Alice" :east 600)))))
+
+(deftest timer-refills-only-reachable-and-free-cells
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing
+                          :maze [".........."]
+                          :treasures {}
+                          :barricades {[5 0] {:expires 101}}
+                          :items {[1 0] :shield}
+                          :bombs {[2 0] {}}
+                          :players {"alice" {:role :player :position [0 0]}
+                                    "bot" {:role :bot :position [3 0]}}))]
+    (state/advance-phase! world 100)
+    (is (= #{[4 0]} (set (keys (:treasures @world)))))
+    (state/advance-phase! world 101)
+    (is (= 5 (count (:treasures @world))))
+    (is (every? #{1 3 5} (vals (:treasures @world))))))

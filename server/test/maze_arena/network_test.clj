@@ -60,6 +60,11 @@
                   board (vec (for [line snapshot
                                    :let [row (re-matches #"Строка \d+ ([.#]+)" line)]
                                    :when row] (second row)))
+                  treasures (into {} (for [line snapshot
+                                           :let [record (re-matches #"Сокровище (\d+) (\d+) (\d+)" line)]
+                                           :when record
+                                           :let [[tx ty value] (map parse-long (rest record))]]
+                                       [[tx ty] value]))
                   [command tx ty] (some (fn [[_ tx ty :as step]]
                                           (when (= \. (get (get board ty) tx)) step))
                                         [["иди на север" x (dec y)]
@@ -67,6 +72,7 @@
                                          ["иди на запад" (dec x) y]
                                          ["иди на восток" (inc x) y]])]
               (is (= "Состояние 3 15010" (first snapshot)))
+              (is (= 5 (count treasures)))
               (is (= "Состояние 3 15010" (first (block b-in "Конец состояния"))))
               (is (= "Время 15010" (.readLine b-in)))
               (with-open [late (Socket. "127.0.0.1" port)
@@ -77,10 +83,14 @@
                 (is (str/starts-with? (next-line in) "Ошибка ROUND_ACTIVE "))
                 (is (nil? (.readLine in))))
               (send! a-out command)
-              (let [update (block a-in "Конец обновления")]
-                (is (= ["Обновление 4 15010"
-                        (str "Игрок Alice игрок " tx " " ty " 0 нет 0 0 0 15510")
-                        (str "Событие Игрок Alice переместился в " tx " " ty)] update))
+              (let [update (block a-in "Конец обновления")
+                    score (get treasures [tx ty] 0)]
+                (is (= "Обновление 4 15010" (first update)))
+                (is (some #{(str "Игрок Alice игрок " tx " " ty " " score " нет 0 0 0 15510")} update))
+                (is (some #{(str "Событие Игрок Alice переместился в " tx " " ty)} update))
+                (when (pos? score)
+                  (is (some #{(str "Удали сокровище " tx " " ty)} update))
+                  (is (some #(str/starts-with? % "Сокровище ") update)))
                 (is (= update (block b-in "Конец обновления"))))
               (is (= "Команда выполнена 4" (next-line a-in)))
               (send! a-out command)
