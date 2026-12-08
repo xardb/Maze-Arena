@@ -12,6 +12,7 @@ import re
 from collections import deque
 
 from network import TcpClient
+from state import StateHandler
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
 MAX_LOG_LINES = 50
@@ -61,7 +62,7 @@ def connect_and_join(host, port, name):
     return None
 
 
-def draw_screen(screen, name, address, received, closed):
+def draw_screen(screen, name, address, received, closed, game_state):
     """Отрисовать экран: заставка, статус подключения и журнал строк."""
     screen.erase()
     height, width = screen.getmaxyx()
@@ -89,7 +90,14 @@ def draw_screen(screen, name, address, received, closed):
             message = "Соединение с сервером закрыто"
             screen.addstr(5, max(0, (width - len(message)) // 2), message)
 
-        # пока состояние не разбирается, показываем сырые строки от сервера
+        # сводка разобранного состояния
+        summary = (f"Фаза: {game_state.phase}   Ревизия: {game_state.rev}   "
+                   f"Игроков: {len(game_state.players)}   "
+                   f"Сокровищ: {len(game_state.treasures)}   "
+                   f"Карта: {len(game_state.maze)} строк")
+        screen.addstr(5, 2, summary[:width - 4])
+
+        # пока интерфейс не готов, показываем сырые строки от сервера
         screen.addstr(7, 2, "Последние сообщения сервера:")
         visible = list(received)[-(height - 10):]
         for index, line in enumerate(visible):
@@ -111,6 +119,7 @@ def main(screen, client, name, address):
 
     screen.timeout(50)  # getch ждёт максимум 50 мс, цикл не блокируется
     received = deque(maxlen=MAX_LOG_LINES)
+    handler = StateHandler()
     closed = False
 
     while True:
@@ -120,11 +129,17 @@ def main(screen, client, name, address):
             if line is None:
                 break
             received.append(line)
+            # обработчик состояния может попросить ресинхронизацию
+            for command in handler.feed(line):
+                try:
+                    client.send_line(command)
+                except OSError:
+                    pass
 
         if client.is_closed and not closed:
             closed = True
 
-        draw_screen(screen, name, address, received, closed)
+        draw_screen(screen, name, address, received, closed, handler.state)
 
         if screen.getch() == curses.KEY_F10:
             break
