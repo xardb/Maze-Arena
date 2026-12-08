@@ -3,7 +3,8 @@
 Точка входа: параметры подключения, ввод имени, TCP-подключение,
 регистрация на сервере и главный curses-цикл.
 
-Пока полученные от сервера строки показываются как есть, чтобы проверить обмен.
+Модули: network.py — сеть, protocol.py — разбор строк,
+state.py — модель состояния, ui.py — отрисовка.
 """
 
 import argparse
@@ -13,6 +14,7 @@ from collections import deque
 
 from network import TcpClient
 from state import StateHandler
+import ui
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
 MAX_LOG_LINES = 50
@@ -62,60 +64,13 @@ def connect_and_join(host, port, name):
     return None
 
 
-def draw_screen(screen, name, address, received, closed, game_state):
-    """Отрисовать экран: заставка, статус подключения и журнал строк."""
-    screen.erase()
-    height, width = screen.getmaxyx()
-
-    min_width, min_height = 100, 30
-    not_enough_width_message = f"Сделайте терминал шире (минимум {min_width})"
-    not_enough_height_message = f"Сделайте терминал выше (минимум {min_height})"
-
-    if width < min_width:
-        screen.addstr(height // 2 - 1, max(0, (width - len(not_enough_width_message)) // 2),
-                      not_enough_width_message[:width - 1])
-    if height < min_height:
-        screen.addstr(height // 2, max(0, (width - len(not_enough_height_message)) // 2),
-                      not_enough_height_message[:width - 1])
-    if height >= min_height and width >= min_width:
-        title = "MAZE ARENA"
-        status = f"Игрок: {name}   Сервер: {address}"
-        hint = "F10 — выход"
-
-        screen.addstr(1, max(0, (width - len(title)) // 2), title)
-        screen.addstr(2, max(0, (width - len(status)) // 2), status)
-        screen.addstr(3, max(0, (width - len(hint)) // 2), hint)
-
-        if closed:
-            message = "Соединение с сервером закрыто"
-            screen.addstr(5, max(0, (width - len(message)) // 2), message)
-
-        # сводка разобранного состояния
-        summary = (f"Фаза: {game_state.phase}   Ревизия: {game_state.rev}   "
-                   f"Игроков: {len(game_state.players)}   "
-                   f"Сокровищ: {len(game_state.treasures)}   "
-                   f"Карта: {len(game_state.maze)} строк")
-        screen.addstr(5, 2, summary[:width - 4])
-
-        # пока интерфейс не готов, показываем сырые строки от сервера
-        screen.addstr(7, 2, "Последние сообщения сервера:")
-        visible = list(received)[-(height - 10):]
-        for index, line in enumerate(visible):
-            screen.addstr(8 + index, 2, line[:width - 4])
-    else:
-        params = f"Параметры консоли: {width}, {height}"
-        params_y = height // 2 + 2
-        screen.addstr(params_y, max(0, (width - len(params)) // 2), params[:width - 1])
-
-    screen.refresh()
-
-
 def main(screen, client, name, address):
     """Главный цикл: читать сеть без блокировки и перерисовывать экран."""
     try:
         curses.curs_set(0)  # скрыть курсор
     except curses.error:
         pass
+    ui.setup_colors()
 
     screen.timeout(50)  # getch ждёт максимум 50 мс, цикл не блокируется
     received = deque(maxlen=MAX_LOG_LINES)
@@ -139,7 +94,7 @@ def main(screen, client, name, address):
         if client.is_closed and not closed:
             closed = True
 
-        draw_screen(screen, name, address, received, closed, handler.state)
+        ui.draw_screen(screen, name, address, received, closed, handler.state)
 
         if screen.getch() == curses.KEY_F10:
             break

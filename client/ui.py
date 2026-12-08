@@ -1,0 +1,165 @@
+"""Отрисовка интерфейса Maze Arena (curses).
+
+Вся работа с curses собрана здесь. Остальные модули:
+network.py — сеть, protocol.py — разбор строк, state.py — модель,
+main.py — главный цикл.
+
+Клетка карты занимает 2×1 символа (ширина × высота).
+Стиль — минималистичный ретро-терминал: тёмный фон, цветные символы.
+"""
+
+import curses
+
+MIN_WIDTH = 100   # минимальный размер терминала
+MIN_HEIGHT = 30
+
+CELL_WIDTH = 2    # ширина клетки карты в символах
+MAZE_TOP = 7      # где начинается карта
+MAZE_LEFT = 2
+LOG_LEFT = 36     # журнал справа от карты (карта 15*2=30 символов)
+
+# цветовые пары curses: ключ -> номер пары
+COLOR_PAIR_IDS = {
+    "wall": 1,
+    "treasure": 2,
+    "item": 3,
+    "bomb": 4,
+    "barricade": 5,
+    "player1": 6,
+    "player2": 7,
+    "player3": 8,
+    "player4": 9,
+    "bot": 10,
+}
+
+COLOR_DEFINITIONS = {
+    "wall": curses.COLOR_BLUE,
+    "treasure": curses.COLOR_YELLOW,
+    "item": curses.COLOR_MAGENTA,
+    "bomb": curses.COLOR_RED,
+    "barricade": curses.COLOR_RED,
+    "player1": curses.COLOR_CYAN,
+    "player2": curses.COLOR_GREEN,
+    "player3": curses.COLOR_YELLOW,
+    "player4": curses.COLOR_MAGENTA,
+    "bot": curses.COLOR_RED,
+}
+
+PLAYER_COLORS = ["player1", "player2", "player3", "player4"]
+
+
+def setup_colors():
+    """Инициализировать цветовые пары. Вызывать внутри curses.wrapper."""
+    curses.start_color()
+    curses.use_default_colors()  # -1 = цвет фона терминала (тёмный)
+    for key, color in COLOR_DEFINITIONS.items():
+        curses.init_pair(COLOR_PAIR_IDS[key], color, -1)
+
+
+def attr(key, bold=False):
+    """Атрибуты отрисовки для цветового ключа."""
+    value = curses.color_pair(COLOR_PAIR_IDS.get(key, 0))
+    return value | curses.A_BOLD if bold else value
+
+
+def player_color_key(game_state, name):
+    """Стабильный цвет игрока по алфавитному порядку имён; бот — отдельный."""
+    if game_state.players.get(name, {}).get("role") == "бот":
+        return "bot"
+    humans = sorted(n for n, p in game_state.players.items() if p.get("role") != "бот")
+    index = humans.index(name) if name in humans else 0
+    return PLAYER_COLORS[index % len(PLAYER_COLORS)]
+
+
+def cell_at(game_state, x, y):
+    """Содержимое клетки: (текст, цветовой ключ, жирность).
+
+    Чистая функция без curses — легко тестировать. Приоритет:
+    игроки > бомба > баррикада > предмет > сокровище > стена/пол.
+    На одной клетке может быть несколько игроков — показываем инициалы.
+    """
+    here = sorted(n for n, p in game_state.players.items()
+                  if p["x"] == x and p["y"] == y)
+    if here:
+        initials = "".join(n[0].upper() for n in here[:2])
+        return initials.ljust(CELL_WIDTH), player_color_key(game_state, here[0]), True
+    if (x, y) in game_state.bombs:
+        return "* ".ljust(CELL_WIDTH), "bomb", True
+    if (x, y) in game_state.barricades:
+        return "XX", "barricade", True
+    if (x, y) in game_state.items:
+        return "! ", "item", True
+    if (x, y) in game_state.treasures:
+        return f"{game_state.treasures[(x, y)]} ", "treasure", True
+    row = game_state.maze[y] if y < len(game_state.maze) else ""
+    if x < len(row) and row[x] == "#":
+        return "##", "wall", False
+    return "  ", "wall", False
+
+
+def draw_maze(screen, game_state, own_name):
+    """Отрисовать карту 15×15 и подсветить своего игрока."""
+    if not game_state.maze:
+        screen.addstr(MAZE_TOP, MAZE_LEFT, "Ожидание состояния от сервера...")
+        return
+    for y, row in enumerate(game_state.maze):
+        for x in range(len(row)):
+            text, color, bold = cell_at(game_state, x, y)
+            screen.addstr(MAZE_TOP + y, MAZE_LEFT + x * CELL_WIDTH,
+                          text, attr(color, bold))
+    # своего игрока выделяем инверсией
+    own = game_state.players.get(own_name)
+    if own:
+        text, color, _ = cell_at(game_state, own["x"], own["y"])
+        screen.addstr(MAZE_TOP + own["y"], MAZE_LEFT + own["x"] * CELL_WIDTH,
+                      text, attr(color, bold=True) | curses.A_REVERSE)
+
+
+def draw_center(screen, y, text, width, attributes=0):
+    """Вывести строку по центру, обрезав под ширину терминала."""
+    screen.addstr(y, max(0, (width - len(text)) // 2), text[:width - 1], attributes)
+
+
+def draw_screen(screen, name, address, received, closed, game_state):
+    """Отрисовать весь экран."""
+    screen.erase()
+    height, width = screen.getmaxyx()
+
+    # проверка минимального размера терминала
+    not_enough_width = f"Сделайте терминал шире (минимум {MIN_WIDTH})"
+    not_enough_height = f"Сделайте терминал выше (минимум {MIN_HEIGHT})"
+    if width < MIN_WIDTH:
+        draw_center(screen, height // 2 - 1, not_enough_width, width)
+    if height < MIN_HEIGHT:
+        draw_center(screen, height // 2, not_enough_height, width)
+    if width < MIN_WIDTH or height < MIN_HEIGHT:
+        params = f"Параметры консоли: {width}, {height}"
+        if height // 2 + 2 < height:
+            draw_center(screen, height // 2 + 2, params, width)
+        screen.refresh()
+        return
+
+    draw_center(screen, 1, "MAZE ARENA", width)
+    draw_center(screen, 2, f"Игрок: {name}   Сервер: {address}", width)
+    draw_center(screen, 3, "F10 — выход", width)
+
+    if closed:
+        # вместо сводки — только центрированное сообщение на всю строку
+        draw_center(screen, 5, "Соединение с сервером закрыто", width,
+                    attr("bomb", bold=True))
+    else:
+        summary = (f"Фаза: {game_state.phase}   Ревизия: {game_state.rev}   "
+                   f"Игроков: {len(game_state.players)}   "
+                   f"Сокровищ: {len(game_state.treasures)}")
+        screen.addstr(5, MAZE_LEFT, summary[:width - 4])
+
+    draw_maze(screen, game_state, name)
+
+    # журнал справа от карты; интерфейс событий — следующий этап,
+    # пока показываем сырые строки сервера
+    screen.addstr(MAZE_TOP, LOG_LEFT, "Последние сообщения сервера:")
+    visible = list(received)[-(height - MAZE_TOP - 2):]
+    for index, line in enumerate(visible):
+        screen.addstr(MAZE_TOP + 1 + index, LOG_LEFT, line[:width - LOG_LEFT - 2])
+
+    screen.refresh()
