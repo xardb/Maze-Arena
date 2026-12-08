@@ -26,15 +26,18 @@
                    {:name name :role role :position position})
             :ok))))))
 
-(defn move! [world name direction]
+(defn move! [world name direction now-ms]
   (let [key (name-key name)]
     (dosync
       (if-let [player (get-in @world [:players key])]
-        (if-let [target (maze/step (:maze @world) (:position player) direction)]
-          (do
-            (alter world assoc-in [:players key :position] target)
-            :ok)
-          :blocked)
+        (if (< now-ms (get player :move-at 0))
+          :cooldown
+          (if-let [target (maze/step (:maze @world) (:position player) direction)]
+            (do
+              (alter world update-in [:players key] assoc
+                     :position target :move-at (+ now-ms 500))
+              :ok)
+            :blocked))
         :not-joined))))
 
 (defn unregister! [world name]
