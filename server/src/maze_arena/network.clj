@@ -96,9 +96,7 @@
         :quit (do (disconnect! game session name)
                   (enqueue! session ["До свидания"]))
         :move (let [{:keys [result after] :as change}
-                    (change-world! world #(if (= :playing (:phase @world))
-                                           (state/move! world name direction now-ms)
-                                           :not-playing))]
+                    (change-world! world #(state/move! world name direction now-ms))]
                 (if (= :ok result)
                   (do (publish! sessions change now-ms)
                       (enqueue! session [(str "Команда выполнена " (:revision after))]))
