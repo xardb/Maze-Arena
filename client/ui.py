@@ -9,6 +9,7 @@ main.py — главный цикл.
 """
 
 import curses
+import re
 from controls import DEFAULT_HINT
 
 MIN_WIDTH = 100   # минимальный размер терминала
@@ -17,7 +18,32 @@ MIN_HEIGHT = 30
 CELL_WIDTH = 2    # ширина клетки карты в символах
 MAZE_TOP = 7      # где начинается карта
 MAZE_LEFT = 2
-LOG_LEFT = 36     # журнал справа от карты (карта 15*2=30 символов)
+LOG_LEFT = 36     # правая панель: лидеры и журнал событий
+
+STEP_EVENT_RE = re.compile(r"^Игрок \S+ переместился в \d+ \d+$")
+
+
+def visible_events(events):
+    """Значимые события для журнала (обычные шаги игроков скрываем)."""
+    return [event for event in events if not STEP_EVENT_RE.match(event)]
+
+
+def format_timers(game_state, now_ms):
+    """Строка с таймерами раунда и следующего спецпредмета."""
+    if game_state.phase == "подготовка":
+        left = max(0, (game_state.round_deadline - now_ms + 999) // 1000)
+        return f"Подготовка: {left} с"
+    if game_state.phase == "игра":
+        left = max(0, (game_state.round_deadline - now_ms + 999) // 1000)
+        minutes, seconds = divmod(left, 60)
+        text = f"Время раунда: {minutes:02d}:{seconds:02d}"
+        if game_state.next_item_at > now_ms:
+            item_in = (game_state.next_item_at - now_ms + 999) // 1000
+            text += f"   Следующий предмет: {item_in} с"
+        return text
+    if game_state.phase == "итоги":
+        return "Матч окончен"
+    return "Ожидание игроков..."
 
 # цветовые пары curses: ключ -> номер пары
 COLOR_PAIR_IDS = {
@@ -120,6 +146,68 @@ def draw_maze(screen, game_state, own_name):
                       text, attr(color, bold=True) | curses.A_REVERSE)
 
 
+def leaderboard_rows(game_state, own_name):
+    """Строки таблицы лидеров: по убыванию очков, при равенстве — по имени."""
+    ordered = sorted(game_state.players.items(),
+                     key=lambda item: (-item[1]["score"], item[0].lower()))
+    rows = []
+    for place, (name, player) in enumerate(ordered, start=1):
+        label = name
+        if player.get("role") == "бот":
+            label += " (бот)"
+        if name == own_name:
+            label += " *"
+        rows.append((place, label, player["score"]))
+    return rows
+
+
+def inventory_text(game_state, own_name):
+    """Предмет в инвентаре текущего игрока."""
+    own = game_state.players.get(own_name)
+    if own is None or own.get("item", "нет") == "нет":
+        return "Инвентарь: пусто"
+    return f"Инвентарь: {own['item']}"
+
+
+def effect_lines(game_state, own_name, now_ms):
+    """Активные эффекты игрока с оставшимся временем в секундах."""
+    own = game_state.players.get(own_name)
+    if own is None:
+        return []
+    effects = []
+    if own["frozen"] > now_ms:
+        effects.append(f"заморозка: {(own['frozen'] - now_ms) / 1000:.1f} с")
+    if own["shield"]:
+        effects.append("щит: активен (1 заряд)")
+    if own["speed"] > now_ms:
+        effects.append(f"ускорение: {(own['speed'] - now_ms) / 1000:.1f} с")
+    if own["move"] > now_ms:
+        effects.append(f"кулдаун шага: {(own['move'] - now_ms) / 1000:.1f} с")
+    return effects
+
+
+def draw_player_panels(screen, game_state, own_name):
+    """Инвентарь и эффекты под картой, таблица лидеров справа."""
+    panel_row = MAZE_TOP + 17  # под картой (15 строк + отступ)
+    screen.addstr(panel_row, MAZE_LEFT,
+                  inventory_text(game_state, own_name), attr("pending", bold=True))
+
+    effects = effect_lines(game_state, own_name, game_state.estimated_now_ms())
+    if effects:
+        screen.addstr(panel_row + 1, MAZE_LEFT, "Эффекты: " + ", ".join(effects))
+    else:
+        screen.addstr(panel_row + 1, MAZE_LEFT, "Эффекты: нет")
+
+    # таблица лидеров справа от карты
+    screen.addstr(MAZE_TOP, LOG_LEFT, "Таблица лидеров:", attr("pending", bold=True))
+    for index, (place, label, score) in enumerate(leaderboard_rows(game_state, own_name)[:4]):
+        row_text = f"{place}. {label:<18} {score:>3}"
+        is_own = label.endswith(" *")
+        screen.addstr(MAZE_TOP + 1 + index, LOG_LEFT,
+                      row_text[:max(1, screen.getmaxyx()[1] - LOG_LEFT - 2)],
+                      attr("ok", bold=True) if is_own else 0)
+
+
 def draw_center(screen, y, text, width, attributes=0):
     """Вывести строку по центру, обрезав под ширину терминала."""
     screen.addstr(y, max(0, (width - len(text)) // 2), text[:width - 1], attributes)
@@ -148,7 +236,7 @@ def draw_bottom_bar(screen, height, width, closed, ui_state):
         screen.move(input_row, cursor_x)
 
 
-def draw_screen(screen, name, address, received, closed, game_state, ui_state):
+def draw_screen(screen, name, address, closed, game_state, ui_state):
     """Отрисовать весь экран."""
     screen.erase()
     height, width = screen.getmaxyx()
@@ -171,23 +259,26 @@ def draw_screen(screen, name, address, received, closed, game_state, ui_state):
     draw_center(screen, 2, f"Игрок: {name}   Сервер: {address}", width)
     draw_center(screen, 3, DEFAULT_HINT, width)
 
+    now_ms = game_state.estimated_now_ms()
     if closed:
         # вместо сводки — только центрированное сообщение на всю строку
         draw_center(screen, 5, "Соединение с сервером закрыто", width,
                     attr("bomb", bold=True))
     else:
-        summary = (f"Фаза: {game_state.phase}   Ревизия: {game_state.rev}   "
-                   f"Игроков: {len(game_state.players)}   "
-                   f"Сокровищ: {len(game_state.treasures)}")
-        screen.addstr(5, MAZE_LEFT, summary[:width - 4])
+        screen.addstr(5, MAZE_LEFT, format_timers(game_state, now_ms),
+                      attr("pending", bold=True))
 
     draw_maze(screen, game_state, name)
+    draw_player_panels(screen, game_state, name)
 
-    # журнал справа от карты
-    screen.addstr(MAZE_TOP, LOG_LEFT, "Последние сообщения сервера:")
-    visible = list(received)[-(height - MAZE_TOP - 5):]
-    for index, line in enumerate(visible):
-        screen.addstr(MAZE_TOP + 1 + index, LOG_LEFT, line[:width - LOG_LEFT - 2])
+    # журнал значимых событий справа под таблицей лидеров
+    log_top = MAZE_TOP + 6
+    screen.addstr(log_top, LOG_LEFT, "Журнал событий:", attr("pending", bold=True))
+    events = visible_events(game_state.events)
+    max_lines = max(1, height - log_top - 4)
+    for index, event in enumerate(events[-max_lines:]):
+        screen.addstr(log_top + 1 + index, LOG_LEFT,
+                      ("- " + event)[:width - LOG_LEFT - 2])
 
     draw_bottom_bar(screen, height, width, closed, ui_state)
     screen.refresh()

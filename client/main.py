@@ -11,7 +11,6 @@ import argparse
 import curses
 import locale
 import re
-from collections import deque
 
 locale.setlocale(locale.LC_ALL, "")  # чтобы curses корректно читал UTF-8
 
@@ -21,7 +20,6 @@ from controls import ARROW_COMMANDS, CommandGate, MAX_INPUT_LEN
 import ui
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
-MAX_LOG_LINES = 50
 
 
 def parse_args():
@@ -133,7 +131,6 @@ def main(screen, client, name, address):
         pass
 
     screen.timeout(100)  # ожидание клавиши не блокирует отрисовку
-    received = deque(maxlen=MAX_LOG_LINES)
     handler = StateHandler()
     ui_state = UiState()
     closed = False
@@ -144,7 +141,6 @@ def main(screen, client, name, address):
             line = client.poll()
             if line is None:
                 break
-            received.append(line)
             ui_state.gate.handle_line(line)
             # обработчик состояния может попросить ресинхронизацию
             for command in handler.feed(line):
@@ -158,7 +154,7 @@ def main(screen, client, name, address):
             ui_state.gate.on_disconnect()
 
         set_cursor(screen, ui_state.input_mode and not closed)
-        ui.draw_screen(screen, name, address, received, closed, handler.state, ui_state)
+        ui.draw_screen(screen, name, address, closed, handler.state, ui_state)
 
         try:
             key = screen.get_wch()

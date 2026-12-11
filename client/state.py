@@ -6,6 +6,7 @@
   атомарно после строки «Конец ...» и следит за ревизиями.
 """
 
+import time
 from collections import deque
 
 from protocol import parse_record
@@ -19,6 +20,7 @@ class GameState:
     def __init__(self):
         self.rev = -1              # последняя применённая ревизия
         self.now_ms = 0            # последняя серверная отметка времени
+        self._sync_monotonic = time.monotonic()
         self.round_number = 0
         self.phase = "ожидание"    # ожидание | подготовка | игра | итоги
         self.round_deadline = 0
@@ -32,10 +34,21 @@ class GameState:
         self.winners = []
         self.events = deque(maxlen=MAX_EVENTS)  # журнал событий
 
+    def update_clock(self, now_ms):
+        """Запомнить серверную отметку и момент её получения."""
+        self.now_ms = now_ms
+        self._sync_monotonic = time.monotonic()
+
+    def estimated_now_ms(self):
+        """Текущее серверное время с учётом локального монотонного отсчёта."""
+        elapsed = (time.monotonic() - self._sync_monotonic) * 1000
+        return int(self.now_ms + elapsed)
+
     def copy_without_world(self):
         """Новое состояние, унаследовавшее часы и журнал (для полного блока)."""
         fresh = GameState()
         fresh.now_ms = self.now_ms
+        fresh._sync_monotonic = self._sync_monotonic
         fresh.events = self.events
         return fresh
 
@@ -102,7 +115,7 @@ class StateHandler:
         # отдельная строка часов — ревизию не меняет
         if parts[0] == "Время" and len(parts) == 2:
             try:
-                self.state.now_ms = int(parts[1])
+                self.state.update_clock(int(parts[1]))
             except ValueError:
                 pass
             return []
@@ -148,7 +161,7 @@ class StateHandler:
             old_rev = self.state.rev
             fresh = self.state.copy_without_world()
             fresh.rev = rev
-            fresh.now_ms = now_ms
+            fresh.update_clock(now_ms)
             for record in records:
                 apply_record(fresh, record)
             # журнал не дублируем: события показываем только при новой ревизии
@@ -169,6 +182,6 @@ class StateHandler:
         for record in records:
             apply_record(self.state, record)
         self.state.rev = rev
-        self.state.now_ms = now_ms
+        self.state.update_clock(now_ms)
         self.state.events.extend(events)
         return []
