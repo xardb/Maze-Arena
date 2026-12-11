@@ -12,6 +12,9 @@
 :- dynamic bomb/5.
 :- dynamic barricade/4.
 :- dynamic map_row/2.
+:- dynamic round/3.
+:- dynamic next_item/1.
+:- dynamic winners/1.
 
 % Обновление игрока по имени
 update_fact(Player) :-
@@ -54,6 +57,24 @@ update_fact(map_row(Y, Row)) :-
     retractall(map_row(Y, _)),
     assertz(map_row(Y, Row)).
 
+% Обновление информации о раунде
+update_fact(round(Number, Phase, Deadline)) :-
+    !,
+    retractall(round(_, _, _)),
+    assertz(round(Number, Phase, Deadline)).
+
+% Обновление срока появления следующего предмета
+update_fact(next_item(Deadline)) :-
+    !,
+    retractall(next_item(_)),
+    assertz(next_item(Deadline)).
+
+% Обновление списка победителей
+update_fact(winners(Names)) :-
+    !,
+    retractall(winners(_)),
+    assertz(winners(Names)).
+
 % Удаление игрока по имени
 remove_fact(remove_player(Name)) :-
     retractall(player(Name, _, _, _, _, _, _, _, _, _)).
@@ -81,4 +102,7 @@ clear_knowledge :-
     retractall(item(_, _, _)),
     retractall(bomb(_, _, _, _, _)),
     retractall(barricade(_, _, _, _)),
-    retractall(map_row(_, _)).
+    retractall(map_row(_, _)),
+    retractall(round(_, _, _)),
+    retractall(next_item(_)),
+    retractall(winners(_)).
