@@ -1,8 +1,25 @@
-"""Разбор строк протокола в структуры данных.
+"""Разбор строк протокола v2.0 в структуры данных.
 
 Чистые функции без сети и curses: на вход строка от сервера,
 на выход кортеж (вид, ...данные) или None для неизвестных строк.
 """
+
+
+def parse_reply(line):
+    """Разобрать ответ сервера на игровую команду.
+
+    Команда выполнена <rev>  -> ("command_done", "<rev>")
+    Ошибка <код> <описание>  -> ("error", "<код>", "<описание>")
+    Иначе                    -> None
+    """
+    done_prefix = "Команда выполнена "
+    if line.startswith(done_prefix):
+        return ("command_done", line[len(done_prefix):])
+    error_prefix = "Ошибка "
+    if line.startswith(error_prefix):
+        sub = line[len(error_prefix):].split(" ", 1)
+        return ("error", sub[0], sub[1] if len(sub) == 2 else "")
+    return None
 
 
 def parse_record(line):

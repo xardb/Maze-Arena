@@ -9,6 +9,7 @@ main.py — главный цикл.
 """
 
 import curses
+from controls import DEFAULT_HINT
 
 MIN_WIDTH = 100   # минимальный размер терминала
 MIN_HEIGHT = 30
@@ -30,6 +31,8 @@ COLOR_PAIR_IDS = {
     "player3": 8,
     "player4": 9,
     "bot": 10,
+    "ok": 11,
+    "pending": 12,
 }
 
 COLOR_DEFINITIONS = {
@@ -43,6 +46,8 @@ COLOR_DEFINITIONS = {
     "player3": curses.COLOR_YELLOW,
     "player4": curses.COLOR_MAGENTA,
     "bot": curses.COLOR_RED,
+    "ok": curses.COLOR_GREEN,
+    "pending": curses.COLOR_YELLOW,
 }
 
 PLAYER_COLORS = ["player1", "player2", "player3", "player4"]
@@ -120,7 +125,30 @@ def draw_center(screen, y, text, width, attributes=0):
     screen.addstr(y, max(0, (width - len(text)) // 2), text[:width - 1], attributes)
 
 
-def draw_screen(screen, name, address, received, closed, game_state):
+def draw_bottom_bar(screen, height, width, closed, ui_state):
+    """Строка статуса команды и строка ввода/подсказки внизу экрана."""
+    status_row = height - 3
+    input_row = height - 2
+
+    if closed:
+        screen.addstr(status_row, MAZE_LEFT, "Нажмите F10 для выхода",
+                      attr("bomb", bold=True))
+        return
+
+    gate = ui_state.gate
+    if gate.status_text:
+        screen.addstr(status_row, MAZE_LEFT,
+                      gate.status_text[:width - MAZE_LEFT - 2],
+                      attr(gate.status_kind))
+
+    if ui_state.input_mode:
+        prompt = f"Команда: {ui_state.buffer}"
+        screen.addstr(input_row, MAZE_LEFT, prompt[:width - 4], attr("ok"))
+        cursor_x = min(width - 2, MAZE_LEFT + len(prompt))
+        screen.move(input_row, cursor_x)
+
+
+def draw_screen(screen, name, address, received, closed, game_state, ui_state):
     """Отрисовать весь экран."""
     screen.erase()
     height, width = screen.getmaxyx()
@@ -141,7 +169,7 @@ def draw_screen(screen, name, address, received, closed, game_state):
 
     draw_center(screen, 1, "MAZE ARENA", width)
     draw_center(screen, 2, f"Игрок: {name}   Сервер: {address}", width)
-    draw_center(screen, 3, "F10 — выход", width)
+    draw_center(screen, 3, DEFAULT_HINT, width)
 
     if closed:
         # вместо сводки — только центрированное сообщение на всю строку
@@ -155,11 +183,11 @@ def draw_screen(screen, name, address, received, closed, game_state):
 
     draw_maze(screen, game_state, name)
 
-    # журнал справа от карты; интерфейс событий — следующий этап,
-    # пока показываем сырые строки сервера
+    # журнал справа от карты
     screen.addstr(MAZE_TOP, LOG_LEFT, "Последние сообщения сервера:")
-    visible = list(received)[-(height - MAZE_TOP - 2):]
+    visible = list(received)[-(height - MAZE_TOP - 5):]
     for index, line in enumerate(visible):
         screen.addstr(MAZE_TOP + 1 + index, LOG_LEFT, line[:width - LOG_LEFT - 2])
 
+    draw_bottom_bar(screen, height, width, closed, ui_state)
     screen.refresh()
