@@ -120,6 +120,68 @@ def draw_maze(screen, game_state, own_name):
                       text, attr(color, bold=True) | curses.A_REVERSE)
 
 
+def leaderboard_rows(game_state, own_name):
+    """Строки таблицы лидеров: по убыванию очков, при равенстве — по имени."""
+    ordered = sorted(game_state.players.items(),
+                     key=lambda item: (-item[1]["score"], item[0].lower()))
+    rows = []
+    for place, (name, player) in enumerate(ordered, start=1):
+        label = name
+        if player.get("role") == "бот":
+            label += " (бот)"
+        if name == own_name:
+            label += " *"
+        rows.append((place, label, player["score"]))
+    return rows
+
+
+def inventory_text(game_state, own_name):
+    """Предмет в инвентаре текущего игрока."""
+    own = game_state.players.get(own_name)
+    if own is None or own.get("item", "нет") == "нет":
+        return "Инвентарь: пусто"
+    return f"Инвентарь: {own['item']}"
+
+
+def effect_lines(game_state, own_name, now_ms):
+    """Активные эффекты игрока с оставшимся временем в секундах."""
+    own = game_state.players.get(own_name)
+    if own is None:
+        return []
+    effects = []
+    if own["frozen"] > now_ms:
+        effects.append(f"заморозка: {(own['frozen'] - now_ms) / 1000:.1f} с")
+    if own["shield"]:
+        effects.append("щит: активен (1 заряд)")
+    if own["speed"] > now_ms:
+        effects.append(f"ускорение: {(own['speed'] - now_ms) / 1000:.1f} с")
+    if own["move"] > now_ms:
+        effects.append(f"кулдаун шага: {(own['move'] - now_ms) / 1000:.1f} с")
+    return effects
+
+
+def draw_player_panels(screen, game_state, own_name):
+    """Инвентарь и эффекты под картой, таблица лидеров справа."""
+    panel_row = MAZE_TOP + 17  # под картой (15 строк + отступ)
+    screen.addstr(panel_row, MAZE_LEFT,
+                  inventory_text(game_state, own_name), attr("pending", bold=True))
+
+    effects = effect_lines(game_state, own_name, game_state.estimated_now_ms())
+    if effects:
+        screen.addstr(panel_row + 1, MAZE_LEFT, "Эффекты: " + ", ".join(effects))
+    else:
+        screen.addstr(panel_row + 1, MAZE_LEFT, "Эффекты: нет")
+
+    # таблица лидеров справа от карты
+    screen.addstr(MAZE_TOP, LOG_LEFT, "Таблица лидеров:", attr("pending", bold=True))
+    for index, (place, label, score) in enumerate(leaderboard_rows(game_state, own_name)[:4]):
+        row_text = f"{place}. {label:<18} {score:>3}"
+        is_own = label.endswith(" *")
+        screen.addstr(MAZE_TOP + 1 + index, LOG_LEFT,
+                      row_text[:max(1, screen.getmaxyx()[1] - LOG_LEFT - 2)],
+                      attr("ok", bold=True) if is_own else 0)
+
+
 def draw_center(screen, y, text, width, attributes=0):
     """Вывести строку по центру, обрезав под ширину терминала."""
     screen.addstr(y, max(0, (width - len(text)) // 2), text[:width - 1], attributes)
@@ -182,12 +244,14 @@ def draw_screen(screen, name, address, received, closed, game_state, ui_state):
         screen.addstr(5, MAZE_LEFT, summary[:width - 4])
 
     draw_maze(screen, game_state, name)
+    draw_player_panels(screen, game_state, name)
 
-    # журнал справа от карты
-    screen.addstr(MAZE_TOP, LOG_LEFT, "Последние сообщения сервера:")
-    visible = list(received)[-(height - MAZE_TOP - 5):]
+    # журнал справа под таблицей лидеров (оформление событий — этап C7)
+    log_top = MAZE_TOP + 6
+    screen.addstr(log_top, LOG_LEFT, "Последние сообщения сервера:")
+    visible = list(received)[-(height - log_top - 4):]
     for index, line in enumerate(visible):
-        screen.addstr(MAZE_TOP + 1 + index, LOG_LEFT, line[:width - LOG_LEFT - 2])
+        screen.addstr(log_top + 1 + index, LOG_LEFT, line[:width - LOG_LEFT - 2])
 
     draw_bottom_bar(screen, height, width, closed, ui_state)
     screen.refresh()
