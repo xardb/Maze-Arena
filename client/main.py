@@ -3,15 +3,22 @@
 Точка входа: параметры подключения, ввод имени, TCP-подключение,
 регистрация на сервере и главный curses-цикл.
 
-Пока полученные от сервера строки показываются как есть, чтобы проверить обмен.
+Модули: network.py — сеть, protocol.py — разбор строк,
+state.py — модель состояния, ui.py — отрисовка.
 """
 
 import argparse
 import curses
+import locale
 import re
 from collections import deque
 
+locale.setlocale(locale.LC_ALL, "")  # чтобы curses корректно читал UTF-8
+
 from network import TcpClient
+from state import StateHandler
+from controls import ARROW_COMMANDS, CommandGate, MAX_INPUT_LEN
+import ui
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
 MAX_LOG_LINES = 50
@@ -61,56 +68,74 @@ def connect_and_join(host, port, name):
     return None
 
 
-def draw_screen(screen, name, address, received, closed):
-    """Отрисовать экран: заставка, статус подключения и журнал строк."""
-    screen.erase()
-    height, width = screen.getmaxyx()
+class UiState:
+    """Состояние строки ввода и последнего статуса команды."""
 
-    min_width, min_height = 100, 30
-    not_enough_width_message = f"Сделайте терминал шире (минимум {min_width})"
-    not_enough_height_message = f"Сделайте терминал выше (минимум {min_height})"
+    def __init__(self):
+        self.input_mode = False
+        self.buffer = ""
+        self.gate = CommandGate()
 
-    if width < min_width:
-        screen.addstr(height // 2 - 1, max(0, (width - len(not_enough_width_message)) // 2),
-                      not_enough_width_message[:width - 1])
-    if height < min_height:
-        screen.addstr(height // 2, max(0, (width - len(not_enough_height_message)) // 2),
-                      not_enough_height_message[:width - 1])
-    if height >= min_height and width >= min_width:
-        title = "MAZE ARENA"
-        status = f"Игрок: {name}   Сервер: {address}"
-        hint = "F10 — выход"
 
-        screen.addstr(1, max(0, (width - len(title)) // 2), title)
-        screen.addstr(2, max(0, (width - len(status)) // 2), status)
-        screen.addstr(3, max(0, (width - len(hint)) // 2), hint)
+def handle_key(key, ui_state, client, closed):
+    """Обработать нажатие клавиши (int от get_wch или str). True — выход."""
+    gate = ui_state.gate
 
-        if closed:
-            message = "Соединение с сервером закрыто"
-            screen.addstr(5, max(0, (width - len(message)) // 2), message)
+    if key == curses.KEY_F10:
+        return True
+    if closed:
+        return False
 
-        # пока состояние не разбирается, показываем сырые строки от сервера
-        screen.addstr(7, 2, "Последние сообщения сервера:")
-        visible = list(received)[-(height - 10):]
-        for index, line in enumerate(visible):
-            screen.addstr(8 + index, 2, line[:width - 4])
-    else:
-        params = f"Параметры консоли: {width}, {height}"
-        params_y = height // 2 + 2
-        screen.addstr(params_y, max(0, (width - len(params)) // 2), params[:width - 1])
+    # get_wch возвращает спецклавиши как int, а Enter/Esc/Backspace как str
+    is_enter = key in (curses.KEY_ENTER, 10, 13, "\n", "\r")
+    is_esc = key in (27, "\x1b")
+    is_backspace = key in (curses.KEY_BACKSPACE, 127, 8, "\x7f", "\x08")
 
-    screen.refresh()
+    if ui_state.input_mode:
+        if is_esc:
+            ui_state.input_mode = False
+            ui_state.buffer = ""
+        elif is_enter:
+            command = ui_state.buffer.strip()
+            ui_state.input_mode = False
+            ui_state.buffer = ""
+            if command:
+                gate.try_send(command, client.send_line)
+        elif is_backspace:
+            ui_state.buffer = ui_state.buffer[:-1]
+        elif isinstance(key, str) and key.isprintable():
+            if len(ui_state.buffer) < MAX_INPUT_LEN:
+                ui_state.buffer += key
+        return False
+
+    if key in ARROW_COMMANDS:
+        gate.try_send(ARROW_COMMANDS[key], client.send_line)
+    elif is_enter:
+        ui_state.input_mode = True
+    return False
+
+
+def set_cursor(screen, visible):
+    try:
+        curses.curs_set(1 if visible else 0)
+    except curses.error:
+        pass
 
 
 def main(screen, client, name, address):
     """Главный цикл: читать сеть без блокировки и перерисовывать экран."""
+    set_cursor(screen, False)
+    ui.setup_colors()
+    screen.keypad(True)
     try:
-        curses.curs_set(0)  # скрыть курсор
-    except curses.error:
+        curses.set_escdelay(25)  # чтобы стрелки не разбивались таймаутом get_wch
+    except AttributeError:
         pass
 
-    screen.timeout(50)  # getch ждёт максимум 50 мс, цикл не блокируется
+    screen.timeout(100)  # ожидание клавиши не блокирует отрисовку
     received = deque(maxlen=MAX_LOG_LINES)
+    handler = StateHandler()
+    ui_state = UiState()
     closed = False
 
     while True:
@@ -120,13 +145,26 @@ def main(screen, client, name, address):
             if line is None:
                 break
             received.append(line)
+            ui_state.gate.handle_line(line)
+            # обработчик состояния может попросить ресинхронизацию
+            for command in handler.feed(line):
+                try:
+                    client.send_line(command)
+                except OSError:
+                    pass
 
         if client.is_closed and not closed:
             closed = True
+            ui_state.gate.on_disconnect()
 
-        draw_screen(screen, name, address, received, closed)
+        set_cursor(screen, ui_state.input_mode and not closed)
+        ui.draw_screen(screen, name, address, received, closed, handler.state, ui_state)
 
-        if screen.getch() == curses.KEY_F10:
+        try:
+            key = screen.get_wch()
+        except curses.error:
+            key = None  # таймаут ожидания — просто следующий кадр
+        if key is not None and handle_key(key, ui_state, client, closed):
             break
 
     # вежливый выход, если соединение ещё живо
