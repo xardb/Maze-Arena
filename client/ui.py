@@ -9,6 +9,7 @@ main.py — главный цикл.
 """
 
 import curses
+import re
 from controls import DEFAULT_HINT
 
 MIN_WIDTH = 100   # минимальный размер терминала
@@ -17,7 +18,32 @@ MIN_HEIGHT = 30
 CELL_WIDTH = 2    # ширина клетки карты в символах
 MAZE_TOP = 7      # где начинается карта
 MAZE_LEFT = 2
-LOG_LEFT = 36     # журнал справа от карты (карта 15*2=30 символов)
+LOG_LEFT = 36     # правая панель: лидеры и журнал событий
+
+STEP_EVENT_RE = re.compile(r"^Игрок \S+ переместился в \d+ \d+$")
+
+
+def visible_events(events):
+    """Значимые события для журнала (обычные шаги игроков скрываем)."""
+    return [event for event in events if not STEP_EVENT_RE.match(event)]
+
+
+def format_timers(game_state, now_ms):
+    """Строка с таймерами раунда и следующего спецпредмета."""
+    if game_state.phase == "подготовка":
+        left = max(0, (game_state.round_deadline - now_ms + 999) // 1000)
+        return f"Подготовка: {left} с"
+    if game_state.phase == "игра":
+        left = max(0, (game_state.round_deadline - now_ms + 999) // 1000)
+        minutes, seconds = divmod(left, 60)
+        text = f"Время раунда: {minutes:02d}:{seconds:02d}"
+        if game_state.next_item_at > now_ms:
+            item_in = (game_state.next_item_at - now_ms + 999) // 1000
+            text += f"   Следующий предмет: {item_in} с"
+        return text
+    if game_state.phase == "итоги":
+        return "Матч окончен"
+    return "Ожидание игроков..."
 
 # цветовые пары curses: ключ -> номер пары
 COLOR_PAIR_IDS = {
@@ -210,7 +236,7 @@ def draw_bottom_bar(screen, height, width, closed, ui_state):
         screen.move(input_row, cursor_x)
 
 
-def draw_screen(screen, name, address, received, closed, game_state, ui_state):
+def draw_screen(screen, name, address, closed, game_state, ui_state):
     """Отрисовать весь экран."""
     screen.erase()
     height, width = screen.getmaxyx()
@@ -233,25 +259,26 @@ def draw_screen(screen, name, address, received, closed, game_state, ui_state):
     draw_center(screen, 2, f"Игрок: {name}   Сервер: {address}", width)
     draw_center(screen, 3, DEFAULT_HINT, width)
 
+    now_ms = game_state.estimated_now_ms()
     if closed:
         # вместо сводки — только центрированное сообщение на всю строку
         draw_center(screen, 5, "Соединение с сервером закрыто", width,
                     attr("bomb", bold=True))
     else:
-        summary = (f"Фаза: {game_state.phase}   Ревизия: {game_state.rev}   "
-                   f"Игроков: {len(game_state.players)}   "
-                   f"Сокровищ: {len(game_state.treasures)}")
-        screen.addstr(5, MAZE_LEFT, summary[:width - 4])
+        screen.addstr(5, MAZE_LEFT, format_timers(game_state, now_ms),
+                      attr("pending", bold=True))
 
     draw_maze(screen, game_state, name)
     draw_player_panels(screen, game_state, name)
 
-    # журнал справа под таблицей лидеров (оформление событий — этап C7)
+    # журнал значимых событий справа под таблицей лидеров
     log_top = MAZE_TOP + 6
-    screen.addstr(log_top, LOG_LEFT, "Последние сообщения сервера:")
-    visible = list(received)[-(height - log_top - 4):]
-    for index, line in enumerate(visible):
-        screen.addstr(log_top + 1 + index, LOG_LEFT, line[:width - LOG_LEFT - 2])
+    screen.addstr(log_top, LOG_LEFT, "Журнал событий:", attr("pending", bold=True))
+    events = visible_events(game_state.events)
+    max_lines = max(1, height - log_top - 4)
+    for index, event in enumerate(events[-max_lines:]):
+        screen.addstr(log_top + 1 + index, LOG_LEFT,
+                      ("- " + event)[:width - LOG_LEFT - 2])
 
     draw_bottom_bar(screen, height, width, closed, ui_state)
     screen.refresh()
