@@ -28,11 +28,16 @@
 (def ^:private directions
   {"север" :north "юг" :south "запад" :west "восток" :east})
 
+(def ^:private item-commands
+  {"установи бомбу" :bomb "перекрой проход" :barricade
+   "активируй щит" :shield "ускорься" :speed})
+
 (def ^:private no-winners-marker "-")
 
 (defn parse-command [line]
   (let [line (str/replace (str/trim line) #"[ \t]+" " ")
-        words (str/split (str/lower-case line) #" ")]
+        normalized (str/lower-case line)
+        words (str/split normalized #" ")]
     (cond
       (str/blank? line) {:type :format}
       (= "подключись" (first words))
@@ -43,6 +48,12 @@
       (and (= 3 (count words)) (= ["иди" "на"] (subvec words 0 2))
            (contains? directions (peek words)))
       {:type :move :direction (directions (peek words))}
+      (contains? item-commands normalized)
+      {:type :use-item :item (item-commands normalized)}
+      (= "заморозь" (first words))
+      (if-let [[_ target] (re-matches #"(?iu:заморозь) ([A-Za-z0-9_-]{1,16})" line)]
+        {:type :use-item :item :freeze :target target}
+        {:type :format})
       (= ["покажи" "карту"] words) {:type :snapshot}
       (= ["покажи" "результаты"] words) {:type :snapshot}
       (= ["покажи" "управление"] words) {:type :help}
@@ -60,7 +71,12 @@
    :round-active ["ROUND_ACTIVE" "Раунд уже идёт"]
    :not-playing ["NOT_PLAYING" "Раунд ещё не идёт"]
    :cooldown ["COOLDOWN" "Следующий шаг пока недоступен"]
-   :blocked ["BLOCKED" "Проход закрыт"]})
+   :blocked ["BLOCKED" "Проход закрыт"]
+   :frozen ["FROZEN" "Ты заморожен"]
+   :no-item ["NO_ITEM" "У тебя нет нужного предмета"]
+   :invalid-target ["INVALID_TARGET" "Нужен другой игрок"]
+   :invalid-cell ["INVALID_CELL" "Клетка занята предметом или сокровищем"]
+   :effect-active ["EFFECT_ACTIVE" "Эффект уже действует"]})
 
 (defn error-line [error]
   (let [[code description] (errors error)]
@@ -72,13 +88,36 @@
 (defn- round-line [{:keys [round phase deadline]}]
   (str "Раунд " round " " (phases phase) " " deadline))
 
-(defn- player-line [{:keys [name role position move-at score] :or {move-at 0 score 0}}]
+(defn- next-item-line [world]
+  (str "Следующий предмет " (get world :next-item-at 0)))
+
+(def ^:private item-names
+  {:bomb "бомба" :barricade "баррикада" :freeze "заморозка" :shield "щит" :speed "ускорение"})
+
+(defn- player-line [{:keys [name role position score item frozen-until shield? speed-until move-at]
+                     :or {score 0 frozen-until 0 speed-until 0 move-at 0}}]
   (let [[x y] position]
     (str "Игрок " name " " (if (= :bot role) "бот" "игрок")
-         " " x " " y " " score " нет 0 0 0 " move-at)))
+         " " x " " y " " score " " (get item-names item "нет")
+         " " frozen-until " " (if shield? 1 0) " " speed-until " " move-at)))
 
 (defn- treasure-line [[[x y] value]]
   (str "Сокровище " x " " y " " value))
+
+(defn- item-line [[[x y] item]]
+  (str "Предмет " x " " y " " (item-names item)))
+
+(defn- bomb-line [[[x y] {:keys [owner arm expires]}]]
+  (str "Бомба " x " " y " " owner " " arm " " expires))
+
+(defn- barricade-line [[[x y] {:keys [owner expires]}]]
+  (str "Баррикада " x " " y " " owner " " expires))
+
+(def ^:private board-objects
+  [[:treasures "сокровище" treasure-line]
+   [:items "предмет" item-line]
+   [:bombs "бомбу" bomb-line]
+   [:barricades "баррикаду" barricade-line]])
 
 (defn- winners-line [world]
   (str "Победители " (if (seq (:winners world)) (str/join " " (:winners world)) no-winners-marker)))
@@ -86,52 +125,80 @@
 (defn snapshot [world now-ms]
   (into [(str "Состояние " (:revision world) " " now-ms)
          (round-line world)
-         "Следующий предмет 0"]
+         (next-item-line world)]
         (concat (map-indexed #(str "Строка " %1 " " %2) (:maze world))
                 (map player-line (vals (:players world)))
-                (map treasure-line (:treasures world))
+                (mapcat (fn [[key _ render]] (map render (get world key))) board-objects)
                 [(winners-line world) "Конец состояния"])))
 
-(defn update-block [before after now-ms]
-  (let [old (:players before)
-        new (:players after)
-        changed (filter (fn [[key player]] (not= player (old key))) new)
-        removed (remove (fn [[key _]] (contains? new key)) old)
-        old-treasures (:treasures before)
-        new-treasures (:treasures after)
-        treasures-added (filter (fn [[cell value]] (not= value (get old-treasures cell)))
-                                new-treasures)
-        treasures-removed (remove #(contains? new-treasures %) (keys old-treasures))
-        departed (map (fn [[_ {:keys [name]}]] (str "Удали игрока " name)) removed)
-        events (concat
-                 (mapcat (fn [[key {:keys [name position]}]]
-                           (let [[x y] position]
-                             (cond
-                               (not (contains? old key))
-                               [(str "Событие Игрок " name " подключился")]
+(defn- object-changes [before after [key label render]]
+  (let [old (get before key)
+        new (get after key)]
+    (concat (for [[x y :as cell] (keys old) :when (not (contains? new cell))]
+              (str "Удали " label " " x " " y))
+            (for [[cell value :as entry] new :when (not= value (get old cell))]
+              (render entry)))))
 
-                               (not= position (:position (old key)))
-                               (cond-> [(str "Событие Игрок " name " переместился в " x " " y)]
-                                 (and (contains? old-treasures position)
-                                      (not (contains? new-treasures position)))
-                                 (conj (str "Событие Игрок " name " подобрал сокровище "
-                                            (old-treasures position)))))))
-                         changed)
-                 (for [[_ {:keys [name]}] removed]
-                   (str "Событие Игрок " name " отключился"))
-                 (when (and (= :playing (:phase before)) (= :waiting (:phase after)))
-                   [(str "Событие Раунд " (:round before) " прерван")])
-                 (when (and (= :playing (:phase before)) (= :results (:phase after)))
-                   [(str "Событие Раунд " (:round after) " завершён")]))]
-    (into [(str "Обновление " (:revision after) " " now-ms)]
-          (concat (when (not= (round-line before) (round-line after)) [(round-line after)])
-                  (map (comp player-line val) changed)
-                  departed
-                  (for [[x y] treasures-removed] (str "Удали сокровище " x " " y))
-                  (map treasure-line treasures-added)
-                  (when (not= (:winners before) (:winners after)) [(winners-line after)])
-                  events
-                  ["Конец обновления"]))))
+(defn- placement-event [name item [x y]]
+  (str "Событие Игрок " name " установил " item " в " x " " y))
+
+(defn- item-event [[event name detail]]
+  (case event
+    :picked-item (str "Событие Игрок " name " подобрал предмет " (item-names detail))
+    :placed-bomb (placement-event name "бомбу" detail)
+    :placed-barricade (placement-event name "баррикаду" detail)
+    :froze-player (str "Событие Игрок " name " заморозил игрока " detail)
+    :activated-shield (str "Событие Игрок " name " активировал щит")
+    :sped-up (str "Событие Игрок " name " ускорился")
+    :lost-points (str "Событие Игрок " name " потерял " detail " очков")
+    :shield-blocked (str "Событие Щит игрока " name " сработал")))
+
+(defn- player-events [old changed removed old-treasures new-treasures]
+  (concat
+   (mapcat (fn [[key {:keys [name position]}]]
+             (let [[x y] position]
+               (cond
+                 (not (contains? old key))
+                 [(str "Событие Игрок " name " подключился")]
+
+                 (not= position (:position (old key)))
+                 (cond-> [(str "Событие Игрок " name " переместился в " x " " y)]
+                   (and (contains? old-treasures position)
+                        (not (contains? new-treasures position)))
+                   (conj (str "Событие Игрок " name " подобрал сокровище "
+                              (old-treasures position)))))))
+           changed)
+   (for [[_ {:keys [name]}] removed]
+     (str "Событие Игрок " name " отключился"))))
+
+(defn- round-events [before after]
+  (when (= :playing (:phase before))
+    (case (:phase after)
+      :waiting [(str "Событие Раунд " (:round before) " прерван")]
+      :results [(str "Событие Раунд " (:round after) " завершён")]
+      nil)))
+
+(defn update-block
+  ([before after now-ms] (update-block before after now-ms []))
+  ([before after now-ms action-events]
+   (let [old (:players before)
+         new (:players after)
+         changed (filter (fn [[key player]] (not= player (old key))) new)
+         removed (remove (fn [[key _]] (contains? new key)) old)
+         departed (map (fn [[_ {:keys [name]}]] (str "Удали игрока " name)) removed)]
+     (into [(str "Обновление " (:revision after) " " now-ms)]
+           (concat (when (not= (round-line before) (round-line after)) [(round-line after)])
+                   (when (not= (next-item-line before) (next-item-line after)) [(next-item-line after)])
+                   (map (comp player-line val) changed)
+                   departed
+                   (mapcat #(object-changes before after %) board-objects)
+                   (when (not= (:winners before) (:winners after)) [(winners-line after)])
+                   (player-events old changed removed (:treasures before) (:treasures after))
+                   (for [[[x y :as cell] item] (:items after) :when (not (contains? (:items before) cell))]
+                     (str "Событие Появился предмет " (item-names item) " в " x " " y))
+                   (map item-event action-events)
+                   (round-events before after)
+                   ["Конец обновления"])))))
 
 (def help-block
   ["Справка"
@@ -143,6 +210,12 @@
    "Для начала нужны хотя бы один игрок и бот. Подготовка длится 15 секунд."
    "Игроки могут стоять в одной клетке. Обычный интервал между шагами — 500 мс."
    "Сокровища подбираются при входе на клетку и приносят 1, 3 или 5 очков. Цель — набрать 30."
-   "Правила следующих этапов: таймаут раунда через 5 минут, предметы применяются вручную."
+   "Если никто не набрал 30 очков за 5 минут, побеждают лидеры по счёту. Итоги видны 15 секунд."
+   "Предметы появляются каждые 30 секунд, если на карте их меньше трёх."
+   "Чтобы подобрать предмет, войди на клетку с пустым инвентарём. В инвентаре одно место."
    "Команды предметов: установи бомбу, перекрой проход, заморозь ИМЯ, активируй щит, ускорься."
+   "Бомба взводится через 2 секунды и исчезает через 30. Вошедший противник теряет до 5 очков."
+   "Владелец ловушку не активирует. При срабатывании она исчезает."
+   "Баррикада закрывает клетку на 10 секунд, заморозка длится 3 секунды."
+   "Щит поглощает одну бомбу или заморозку. Ускорение сокращает интервал шага до 250 мс на 5 секунд."
    "Конец справки"])
