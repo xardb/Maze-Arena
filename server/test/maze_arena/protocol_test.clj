@@ -19,6 +19,14 @@
   (is (= :format (protocol/read-command (input (byte-array [65])))))
   (is (nil? (protocol/read-command (input (byte-array 0))))))
 
+(deftest standalone-dash-is-reserved-for-no-winner
+  (is (= {:type :format} (protocol/parse-command "подключись как игрок -")))
+  (is (= {:type :format} (protocol/parse-command "подключись как бот -")))
+  (is (= {:type :join :name "A-B" :role :player}
+         (protocol/parse-command "подключись как игрок A-B")))
+  (is (= {:type :join :name "-Bot" :role :bot}
+         (protocol/parse-command "подключись как бот -Bot"))))
+
 (deftest winning-pickup-is-one-update
   (let [alice {:name "Alice" :role :player :position [3 3] :score 27}
         before {:revision 8 :round 1 :phase :playing :deadline 300000
