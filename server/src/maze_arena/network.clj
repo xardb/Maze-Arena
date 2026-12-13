@@ -53,42 +53,48 @@
                                    "Конец состояния")))
       (broadcast! sessions (protocol/update-block before after now-ms)))))
 
+(defn- advance-phase! [{:keys [world sessions]} now-ms]
+  (publish! sessions (change-world! world #(state/advance-phase! world now-ms)) now-ms))
+
 (defn- enqueue-error! [session error]
   (enqueue! session [(protocol/error-line error)]))
 
-(defn- join! [{:keys [lock world sessions clock]} session {:keys [type name role]}]
+(defn- join! [{:keys [lock world sessions clock] :as game} session {:keys [type name role]}]
   (locking lock
     (if (= :join type)
-      (let [now-ms (clock)
-            {:keys [result after] :as change}
-            (change-world! world
-                           #(let [result (state/register! world name role)]
-                              (when (= :ok result) (state/advance-phase! world now-ms))
-                              result))]
-        (if (= :ok result)
-          (do
-            (publish! sessions change now-ms)
-            (enqueue! session (into [(str "Подключён " name)]
-                                    (protocol/snapshot after now-ms)))
-            (swap! sessions assoc (:socket session) session)
-            name)
-          (enqueue-error! session result)))
+      (let [now-ms (clock)]
+        (advance-phase! game now-ms)
+        (let [{:keys [result after] :as change}
+              (change-world! world
+                             #(let [result (state/register! world name role)]
+                                (when (= :ok result) (state/advance-phase! world now-ms))
+                                result))]
+          (if (= :ok result)
+            (do
+              (publish! sessions change now-ms)
+              (enqueue! session (into [(str "Подключён " name)]
+                                      (protocol/snapshot after now-ms)))
+              (swap! sessions assoc (:socket session) session)
+              name)
+            (enqueue-error! session result))))
       (enqueue-error! session (if (= :format type) :format :not-joined)))))
 
-(defn- disconnect! [{:keys [lock world sessions clock]} session name]
+(defn- disconnect! [{:keys [lock world sessions clock] :as game} session name]
   (locking lock
     (let [socket (:socket session)]
       (when (contains? @sessions socket)
-        (swap! sessions dissoc socket)
-        (let [now-ms (clock)
-              change (change-world! world #(do (state/unregister! world name)
-                                               (state/advance-phase! world now-ms)))]
-          (publish! sessions change now-ms))))))
+        (let [now-ms (clock)]
+          (advance-phase! game now-ms)
+          (swap! sessions dissoc socket)
+          (let [change (change-world! world #(do (state/unregister! world name)
+                                                 (state/advance-phase! world now-ms)))]
+            (publish! sessions change now-ms)))))))
 
 (defn- command! [{:keys [lock world sessions clock] :as game} session name
                  {:keys [type direction]}]
   (locking lock
     (let [now-ms (clock)]
+      (advance-phase! game now-ms)
       (case type
         :join (enqueue-error! session :already-joined)
         :snapshot (enqueue! session (protocol/snapshot @world now-ms))
@@ -129,10 +135,10 @@
           (close-socket! socket)
           (future-cancel sender))))))
 
-(defn- tick! [{:keys [lock world sessions clock last-time]}]
+(defn- tick! [{:keys [lock sessions clock last-time] :as game}]
   (locking lock
     (let [now-ms (clock)]
-      (publish! sessions (change-world! world #(state/advance-phase! world now-ms)) now-ms)
+      (advance-phase! game now-ms)
       (when (>= (- now-ms @last-time) 1000)
         (reset! last-time now-ms)
         (broadcast! sessions [(str "Время " now-ms)])))))

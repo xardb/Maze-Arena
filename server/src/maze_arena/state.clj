@@ -45,6 +45,21 @@
                :players players :winners [] :treasures {})
         (refill-treasures now-ms))))
 
+(defn- expired? [deadline now-ms]
+  (and (pos? deadline) (>= now-ms deadline)))
+
+(defn- finish-round [state winners now-ms]
+  (assoc state :phase :results :deadline (+ now-ms 15000) :winners winners))
+
+(defn- leaders [players]
+  (let [players (vals players)
+        high-score (apply max (map :score players))]
+    (->> players
+         (filter #(= high-score (:score %)))
+         (map :name)
+         sort
+         vec)))
+
 (defn advance-phase! [world now-ms]
   (dosync
     (let [{:keys [players phase deadline]} @world]
@@ -57,6 +72,9 @@
 
         (and (= phase :preparing) (>= now-ms deadline))
         (alter world start-round now-ms)
+
+        (and (= phase :playing) (expired? deadline now-ms))
+        (alter world finish-round (leaders players) now-ms)
 
         (and (= phase :playing) (< (count (:treasures @world)) 5))
         (alter world refill-treasures now-ms)))))
@@ -90,7 +108,7 @@
             target (when player (maze/step (:maze state) (:position player) direction))]
         (cond
           (nil? player) :not-joined
-          (not= :playing (:phase state)) :not-playing
+          (or (not= :playing (:phase state)) (expired? (:deadline state) now-ms)) :not-playing
           (< now-ms (get player :move-at 0)) :cooldown
           (or (nil? target) (contains? (active-barricades state now-ms) target)) :blocked
           :else
@@ -104,8 +122,7 @@
                             moved)]
             (ref-set world
                      (if (and value (>= score 30))
-                       (assoc collected :phase :results :deadline (+ now-ms 15000)
-                              :winners [(:name player)])
+                       (finish-round collected [(:name player)] now-ms)
                        collected))
             :ok))))))
 
