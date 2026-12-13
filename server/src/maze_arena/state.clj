@@ -1,5 +1,6 @@
 (ns maze-arena.state
   (:require [clojure.set :as set]
+            [maze-arena.items :as items]
             [maze-arena.maze :as maze])
   (:import [java.util Locale]))
 
@@ -7,6 +8,10 @@
   (ref {:maze maze/layout
         :players {}
         :treasures {}
+        :items {}
+        :bombs {}
+        :barricades {}
+        :next-item-at 0
         :winners []
         :revision 0
         :round 0
@@ -18,38 +23,66 @@
 
 (defn- active-barricades [{:keys [barricades]} now-ms]
   (into #{} (keep (fn [[cell barricade]]
-                    (when (< now-ms (:expires barricade)) cell)))
+                    (when (items/active? (:expires barricade) now-ms) cell)))
         barricades))
 
-(defn- refill-treasures [{:keys [maze players treasures items bombs] :as state} now-ms]
+(defn- free-cells [{:keys [maze players treasures items bombs] :as state} now-ms]
+  (let [positions (into #{} (map :position) (vals players))
+        blocked (active-barricades state now-ms)
+        occupied (into (set/union positions blocked)
+                       (concat (keys treasures) (keys items) (keys bombs)))]
+    (set/difference (maze/reachable-cells maze positions blocked) occupied)))
+
+(defn- expired? [deadline now-ms]
+  (and deadline (pos? deadline) (>= now-ms deadline)))
+
+(defn- refill-treasures [{:keys [treasures] :as state} now-ms]
   (let [missing (- 5 (count treasures))]
     (if (pos? missing)
-      (let [positions (into #{} (map :position) (vals players))
-            blocked (active-barricades state now-ms)
-            occupied (into (set/union positions blocked)
-                           (concat (keys treasures) (keys items) (keys bombs)))
-            free (set/difference (maze/reachable-cells maze positions blocked) occupied)
-            new-cells (take missing (shuffle free))]
+      (let [new-cells (take missing (shuffle (free-cells state now-ms)))]
         (update state :treasures
                 into (map (fn [cell] [cell (rand-nth [1 3 5])]) new-cells)))
       state)))
 
+(def ^:private item-interval 30000)
+
+(defn- spawn-item [{:keys [items next-item-at] :as state} now-ms]
+  (if (expired? next-item-at now-ms)
+    (let [intervals (inc (quot (- now-ms next-item-at) item-interval))
+          scheduled (assoc state :next-item-at (+ next-item-at (* intervals item-interval)))
+          cells (when (< (count items) 3) (seq (free-cells state now-ms)))]
+      (if cells
+        (assoc-in scheduled [:items (rand-nth (vec cells))] (rand-nth items/types))
+        scheduled))
+    state))
+
+(defn- clear-board [state]
+  (assoc state :treasures {} :items {} :bombs {} :barricades {} :next-item-at 0))
+
+(defn- wait-for-players [state]
+  (-> state
+      clear-board
+      (assoc :phase :waiting :deadline 0 :winners [])
+      (update :players #(update-vals % items/clear-loadout))))
+
 (defn- start-round [{:keys [maze players] :as state} now-ms]
   (let [positions (shuffle (maze/passable-cells maze))
         players (into {} (map (fn [[key player] position]
-                               [key (assoc player :position position :score 0 :move-at 0)])
+                               [key (assoc (items/clear-loadout player)
+                                           :position position :score 0 :move-at 0)])
                              players positions))]
     (-> state
+        clear-board
         (update :round inc)
         (assoc :phase :playing :deadline (+ now-ms 300000)
-               :players players :winners [] :treasures {})
+               :players players :winners [] :next-item-at (+ now-ms item-interval))
         (refill-treasures now-ms))))
 
-(defn- expired? [deadline now-ms]
-  (and (pos? deadline) (>= now-ms deadline)))
-
 (defn- finish-round [state winners now-ms]
-  (assoc state :phase :results :deadline (+ now-ms 15000) :winners winners))
+  (-> state
+      (items/expire now-ms)
+      (update :players update-vals #(dissoc % :shield?))
+      (assoc :phase :results :deadline (+ now-ms 15000) :winners winners :next-item-at 0)))
 
 (defn- leaders [players]
   (let [players (vals players)
@@ -65,7 +98,7 @@
     (let [{:keys [players phase deadline]} @world]
       (cond
         (and (#{:preparing :playing} phase) (not (enough-players? players)))
-        (alter world assoc :phase :waiting :deadline 0 :treasures {})
+        (alter world wait-for-players)
 
         (and (= phase :waiting) (enough-players? players))
         (alter world assoc :phase :preparing :deadline (+ now-ms 15000))
@@ -79,10 +112,13 @@
         (and (= phase :results) (expired? deadline now-ms))
         (if (enough-players? players)
           (alter world start-round now-ms)
-          (alter world assoc :phase :waiting :deadline 0 :treasures {} :winners []))
+          (alter world wait-for-players))
 
-        (and (= phase :playing) (< (count (:treasures @world)) 5))
-        (alter world refill-treasures now-ms)))))
+        (= phase :playing)
+        (alter world #(-> % (items/expire now-ms) (refill-treasures now-ms) (spawn-item now-ms)))
+
+        (= phase :results)
+        (alter world items/expire now-ms)))))
 
 (defn- name-key [name]
   (.toLowerCase ^String name Locale/ROOT))
@@ -105,7 +141,10 @@
                    {:name name :role role :position position :score 0})
             :ok))))))
 
-(defn move! [world name direction now-ms]
+(defn- playing? [{:keys [phase deadline]} now-ms]
+  (and (= phase :playing) (not (expired? deadline now-ms))))
+
+(defn move-with-events! [world name direction now-ms]
   (let [key (name-key name)]
     (dosync
       (let [state @world
@@ -113,24 +152,53 @@
             target (when player (maze/step (:maze state) (:position player) direction))]
         (cond
           (nil? player) :not-joined
-          (or (not= :playing (:phase state)) (expired? (:deadline state) now-ms)) :not-playing
+          (not (playing? state now-ms)) :not-playing
+          (items/active? (:frozen-until player) now-ms) :frozen
           (< now-ms (get player :move-at 0)) :cooldown
-          (or (nil? target) (contains? (active-barricades state now-ms) target)) :blocked
+          (or (nil? target) (items/active? (get-in state [:barricades target :expires]) now-ms)) :blocked
           :else
-          (let [value (get-in state [:treasures target])
-                score (+ (get player :score 0) (or value 0))
+          (let [interval (if (items/active? (:speed-until player) now-ms) 250 500)
                 moved (update-in state [:players key] assoc
-                                 :position target :move-at (+ now-ms 500) :score score)
+                                 :position target :move-at (+ now-ms interval))
+                {entered :state :keys [events]} (items/enter-cell moved key target now-ms)
+                value (get-in entered [:treasures target])
+                score (+ (get-in entered [:players key :score] 0) (or value 0))
                 collected (if value
-                            (-> moved (update :treasures dissoc target)
+                            (-> entered
+                                (assoc-in [:players key :score] score)
+                                (update :treasures dissoc target)
                                 (refill-treasures now-ms))
-                            moved)]
+                            entered)]
             (ref-set world
                      (if (and value (>= score 30))
                        (finish-round collected [(:name player)] now-ms)
                        collected))
-            :ok))))))
+            {:events events}))))))
+
+(defn move! [world name direction now-ms]
+  (let [result (move-with-events! world name direction now-ms)]
+    (if (map? result) :ok result)))
+
+(defn use-item! [world name item target now-ms]
+  (let [key (name-key name)]
+    (dosync
+      (let [state @world
+            player (get-in state [:players key])]
+        (cond
+          (nil? player) :not-joined
+          (not (playing? state now-ms)) :not-playing
+          (not= item (:item player)) :no-item
+          :else (let [result (items/use-item state key item (some-> target name-key) now-ms)]
+                  (if (map? result)
+                    (do (ref-set world (:state result))
+                        (select-keys result [:events]))
+                    result)))))))
 
 (defn unregister! [world name]
-  (dosync
-    (alter world update :players dissoc (name-key name))))
+  (let [key (name-key name)]
+    (dosync
+      (if-let [player (get-in @world [:players key])]
+        (alter world #(-> %
+                          (update :players dissoc key)
+                          (items/remove-owned (:name player))))
+        @world))))

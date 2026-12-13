@@ -44,14 +44,14 @@
         (alter world update :revision inc))
       {:before before :after @world :result result})))
 
-(defn- publish! [sessions {:keys [before after]} now-ms]
+(defn- publish! [sessions {:keys [before after result]} now-ms]
   (when (not= (:revision before) (:revision after))
     (if (not= (:round before) (:round after))
       (let [snapshot (protocol/snapshot after now-ms)]
         (broadcast! sessions (conj (pop snapshot)
                                    (str "Событие Раунд " (:round after) " начался")
                                    "Конец состояния")))
-      (broadcast! sessions (protocol/update-block before after now-ms)))))
+      (broadcast! sessions (protocol/update-block before after now-ms (:events result))))))
 
 (defn- advance-phase! [{:keys [world sessions]} now-ms]
   (publish! sessions (change-world! world #(state/advance-phase! world now-ms)) now-ms))
@@ -91,7 +91,7 @@
             (publish! sessions change now-ms)))))))
 
 (defn- command! [{:keys [lock world sessions clock] :as game} session name
-                 {:keys [type direction]}]
+                 {:keys [type direction item target]}]
   (locking lock
     (let [now-ms (clock)]
       (advance-phase! game now-ms)
@@ -101,12 +101,15 @@
         :help (enqueue! session protocol/help-block)
         :quit (do (disconnect! game session name)
                   (enqueue! session ["До свидания"]))
-        :move (let [{:keys [result after] :as change}
-                    (change-world! world #(state/move! world name direction now-ms))]
-                (if (= :ok result)
-                  (do (publish! sessions change now-ms)
-                      (enqueue! session [(str "Команда выполнена " (:revision after))]))
-                  (enqueue-error! session result)))
+        (:move :use-item)
+        (let [action (case type
+                       :move #(state/move-with-events! world name direction now-ms)
+                       :use-item #(state/use-item! world name item target now-ms))
+              {:keys [result after] :as change} (change-world! world action)]
+          (if (map? result)
+            (do (publish! sessions change now-ms)
+                (enqueue! session [(str "Команда выполнена " (:revision after))]))
+            (enqueue-error! session result)))
         (enqueue-error! session type)))))
 
 (defn- handle-client! [game ^Socket socket]

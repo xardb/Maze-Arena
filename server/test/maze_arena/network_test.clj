@@ -2,7 +2,8 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [maze-arena.network])
+            [maze-arena.network :as network]
+            [maze-arena.state :as state])
   (:import [java.net InetAddress ServerSocket Socket]))
 
 (defn- send! [writer line]
@@ -120,3 +121,50 @@
             (.close server)
             (deref serving 3000 nil)))))
     (is false "TCP server must expose its accept loop for a bound socket")))
+
+(deftest item-action-publishes-the-state-before-acknowledging
+  (let [world (state/new-state)
+        clock (atom 10)]
+    (with-redefs [state/new-state (constantly world)]
+      (with-open [server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
+        (let [serving (future (network/serve! server #(deref clock)))
+              port (.getLocalPort server)]
+          (try
+            (with-open [alice (Socket. "127.0.0.1" port)
+                        a-in (io/reader alice :encoding "UTF-8")
+                        a-out (io/writer alice :encoding "UTF-8")
+                        bot (Socket. "127.0.0.1" port)
+                        b-in (io/reader bot :encoding "UTF-8")
+                        b-out (io/writer bot :encoding "UTF-8")]
+              (.setSoTimeout alice 3000)
+              (.setSoTimeout bot 3000)
+              (send! a-out "подключись как игрок Alice")
+              (is (= "Подключён Alice" (next-line a-in)))
+              (block a-in "Конец состояния")
+              (send! b-out "подключись как бот Bot")
+              (is (= "Подключён Bot" (next-line b-in)))
+              (block b-in "Конец состояния")
+              (block a-in "Конец обновления")
+              (reset! clock 15010)
+              (is (some #{"Следующий предмет 45010"} (block a-in "Конец состояния")))
+              (block b-in "Конец состояния")
+              (send! a-out "активируй щит")
+              (is (str/starts-with? (next-line a-in) "Ошибка NO_ITEM "))
+              (dosync (alter world assoc-in [:players "alice" :item] :shield))
+              (send! a-out "активируй щит")
+              (let [update (block a-in "Конец обновления")]
+                (is (= "Обновление 4 15010" (first update)))
+                (is (some #(re-matches #"Игрок Alice игрок \d+ \d+ 0 нет 0 1 0 0" %) update))
+                (is (some #{"Событие Игрок Alice активировал щит"} update))
+                (is (= update (block b-in "Конец обновления"))))
+              (is (= "Команда выполнена 4" (next-line a-in)))
+              (reset! clock 45010)
+              (let [update (block a-in "Конец обновления")
+                    [_ x y item] (some #(re-matches #"Предмет (\d+) (\d+) (\S+)" %) update)]
+                (is (= "Обновление 5 45010" (first update)))
+                (is (some #{"Следующий предмет 75010"} update))
+                (is (some #{(str "Событие Появился предмет " item " в " x " " y)} update))
+                (is (= update (block b-in "Конец обновления")))))
+            (finally
+              (.close server)
+              (deref serving 3000 nil))))))))

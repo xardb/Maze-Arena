@@ -105,7 +105,7 @@
                           :treasures {}
                           :barricades {[5 0] {:expires 101}}
                           :items {[1 0] :shield}
-                          :bombs {[2 0] {}}
+                          :bombs {[2 0] {:owner "Bot" :arm 100 :expires 200}}
                           :players {"alice" {:role :player :position [0 0]}
                                     "bot" {:role :bot :position [3 0]}}))]
     (state/advance-phase! world 100)
@@ -113,3 +113,155 @@
     (state/advance-phase! world 101)
     (is (= 5 (count (:treasures @world))))
     (is (every? #{1 3 5} (vals (:treasures @world))))))
+
+(deftest items-spawn-on-the-round-clock-and-stop-at-three
+  (let [world (state/new-state)]
+    (state/register! world "Alice" :player)
+    (state/register! world "Bot" :bot)
+    (state/advance-phase! world 0)
+    (state/advance-phase! world 15000)
+    (is (= 45000 (:next-item-at @world)))
+    (state/advance-phase! world 44999)
+    (is (empty? (:items @world)))
+    (state/advance-phase! world 45000)
+    (is (= 1 (count (:items @world))))
+    (let [[[x y :as cell] item] (first (:items @world))]
+      (is (#{:bomb :barricade :freeze :shield :speed} item))
+      (is (= \. (get-in (:maze @world) [y x])))
+      (is (not (contains? (:treasures @world) cell)))
+      (is (not-any? #(= cell (:position %)) (vals (:players @world)))))
+    (doseq [time [75000 105000 135000]]
+      (state/advance-phase! world time))
+    (is (= 3 (count (:items @world))))
+    (is (= 165000 (:next-item-at @world)))))
+
+(deftest movement-triggers-a-trap-and-picks-up-only-with-an-empty-inventory
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :maze ["....."]
+                          :players {"alice" {:name "Alice" :role :player :position [0 0] :score 3}
+                                    "bot" {:name "Bot" :role :bot :position [4 0] :score 0}}
+                          :bombs {[1 0] {:owner "Bot" :arm 100 :expires 5000}}
+                          :items {[2 0] :speed [3 0] :shield}))]
+    (is (= :ok (state/move! world "Alice" :east 100)))
+    (is (= 0 (get-in @world [:players "alice" :score])))
+    (is (empty? (:bombs @world)))
+    (is (= :ok (state/move! world "Alice" :east 600)))
+    (is (= :speed (get-in @world [:players "alice" :item])))
+    (is (= :ok (state/move! world "Alice" :east 1100)))
+    (is (= :speed (get-in @world [:players "alice" :item])))
+    (is (= {[3 0] :shield} (:items @world)))))
+
+(deftest skipped-spawn-is-retried-at-the-next-interval
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :maze [".........."] :next-item-at 100
+                          :players {"alice" {:name "Alice" :role :player :position [0 0]}
+                                    "bot" {:name "Bot" :role :bot :position [9 0]}}
+                          :treasures (into {} (for [x (range 1 6)] [[x 0] 1]))
+                          :bombs {[6 0] {:owner "Bot" :arm 50 :expires 101}
+                                  [7 0] {:owner "Alice" :arm 50 :expires 40000}}
+                          :barricades {[8 0] {:owner "Alice" :expires 40000}}))]
+    (state/advance-phase! world 100)
+    (is (empty? (:items @world)))
+    (is (= 30100 (:next-item-at @world)))
+    (state/advance-phase! world 101)
+    (is (not (contains? (:bombs @world) [6 0])))
+    (is (empty? (:items @world)))
+    (state/advance-phase! world 30100)
+    (is (= #{[6 0]} (set (keys (:items @world)))))
+    (is (= 60100 (:next-item-at @world)))))
+
+(deftest shield-absorbs-freeze-and-speed-does-not-reset-cooldown
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :maze ["....."]
+                          :players {"alice" {:name "Alice" :role :player :position [0 0] :item :freeze}
+                                    "bot" {:name "Bot" :role :bot :position [4 0] :item :shield
+                                           :move-at 3500}}))]
+    (is (= :invalid-target (state/use-item! world "Alice" :freeze "ALICE" 100)))
+    (is (= :no-item (state/use-item! world "Alice" :bomb nil 100)))
+    (is (= :freeze (get-in @world [:players "alice" :item])))
+    (is (= {:events [[:activated-shield "Bot"]]} (state/use-item! world "Bot" :shield nil 100)))
+    (is (= {:events [[:shield-blocked "Bot"]]} (state/use-item! world "Alice" :freeze "BOT" 100)))
+    (is (nil? (get-in @world [:players "alice" :item])))
+    (is (nil? (get-in @world [:players "bot" :frozen-until])))
+    (is (nil? (get-in @world [:players "bot" :shield?])))
+    (dosync
+      (alter world assoc-in [:players "alice" :item] :freeze)
+      (alter world assoc-in [:players "bot" :item] :speed))
+    (is (= {:events [[:froze-player "Alice" "Bot"]]} (state/use-item! world "Alice" :freeze "Bot" 200)))
+    (is (= {:events [[:sped-up "Bot"]]} (state/use-item! world "Bot" :speed nil 200)))
+    (dosync
+      (alter world assoc-in [:players "alice" :item] :freeze)
+      (alter world assoc-in [:players "bot" :item] :speed))
+    (is (= :effect-active (state/use-item! world "Alice" :freeze "Bot" 300)))
+    (is (= :effect-active (state/use-item! world "Bot" :speed nil 300)))
+    (is (= :speed (get-in @world [:players "bot" :item])))
+    (is (= :frozen (state/move! world "Bot" :west 3199)))
+    (is (= :cooldown (state/move! world "Bot" :west 3200)))
+    (is (= :ok (state/move! world "Bot" :west 3500)))
+    (is (= 3750 (get-in @world [:players "bot" :move-at])))
+    (is (= :ok (state/move! world "Bot" :west 5200)))
+    (is (= 5700 (get-in @world [:players "bot" :move-at])))))
+
+(deftest bombs-arm-on-time-ignore-the-owner-and-consume-the-shield
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :maze ["....."] :treasures {[1 0] 3}
+                          :players {"alice" {:name "Alice" :role :player :position [1 0] :item :bomb :score 8}
+                                    "bot" {:name "Bot" :role :bot :position [2 0] :shield? true :score 9}}))]
+    (is (= :invalid-cell (state/use-item! world "Alice" :bomb nil 100)))
+    (is (= :bomb (get-in @world [:players "alice" :item])))
+    (dosync (alter world assoc :treasures {}))
+    (is (= {:events [[:placed-bomb "Alice" [1 0]]]} (state/use-item! world "Alice" :bomb nil 100)))
+    (is (= {:owner "Alice" :arm 2100 :expires 30100} (get-in @world [:bombs [1 0]])))
+    (is (= :ok (state/move! world "Alice" :west 100)))
+    (is (= :ok (state/move! world "Bot" :west 2099)))
+    (is (true? (get-in @world [:players "bot" :shield?])))
+    (is (= :ok (state/move! world "Alice" :east 2100)))
+    (is (contains? (:bombs @world) [1 0]))
+    (is (= :ok (state/move! world "Bot" :east 2599)))
+    (is (= {:events [[:shield-blocked "Bot"]]} (state/move-with-events! world "Bot" :west 3099)))
+    (is (empty? (:bombs @world)))
+    (is (= 9 (get-in @world [:players "bot" :score])))
+    (is (nil? (get-in @world [:players "bot" :shield?])))))
+
+(deftest barricades-block-entry-until-expiration-and-departures-remove-objects
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :maze ["....."]
+                          :players {"alice" {:name "Alice" :role :player :position [1 0] :item :barricade}
+                                    "bot" {:name "Bot" :role :bot :position [2 0] :score 0}}
+                          :bombs {[3 0] {:owner "Bot" :arm 1 :expires 50000}
+                                  [4 0] {:owner "Alice" :arm 1 :expires 50000}}))]
+    (is (= {:events [[:placed-barricade "Alice" [1 0]]]}
+           (state/use-item! world "Alice" :barricade nil 100)))
+    (is (= :ok (state/move! world "Alice" :west 100)))
+    (is (= :blocked (state/move! world "Bot" :west 10099)))
+    (state/advance-phase! world 10100)
+    (is (= :ok (state/move! world "Bot" :west 10100)))
+    (is (empty? (:barricades @world)))
+    (dosync (alter world assoc-in [:players "alice" :item] :barricade)
+            (alter world assoc :treasures {}))
+    (is (= {:events [[:placed-barricade "Alice" [0 0]]]}
+           (state/use-item! world "Alice" :barricade nil 10100)))
+    (state/unregister! world "ALICE")
+    (is (empty? (:barricades @world)))
+    (is (= #{[3 0]} (set (keys (:bombs @world)))))))
+
+(deftest round-end-expires-shields-and-restart-clears-the-loadout
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :round 1 :deadline 100 :next-item-at 100
+                          :players {"alice" {:name "Alice" :role :player :position [1 1] :score 8
+                                             :shield? true :speed-until 100 :item :freeze}
+                                    "bot" {:name "Bot" :role :bot :position [2 1] :score 3}}
+                          :items {[3 1] :speed}
+                          :bombs {[4 1] {:owner "Bot" :arm 1 :expires 100}}
+                          :barricades {[5 1] {:owner "Alice" :expires 100}}))]
+    (state/advance-phase! world 100)
+    (is (= :results (:phase @world)))
+    (is (= 0 (:next-item-at @world)))
+    (is (not-any? (get-in @world [:players "alice"]) [:shield? :speed-until]))
+    (is (empty? (:bombs @world)))
+    (is (empty? (:barricades @world)))
+    (state/advance-phase! world 15100)
+    (is (= :playing (:phase @world)))
+    (is (= 45100 (:next-item-at @world)))
+    (is (empty? (:items @world)))
+    (is (nil? (get-in @world [:players "alice" :item])))))

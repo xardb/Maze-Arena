@@ -27,6 +27,37 @@
   (is (= {:type :join :name "-Bot" :role :bot}
          (protocol/parse-command "подключись как бот -Bot"))))
 
+(deftest item-idioms-use-the-normal-command-parser
+  (doseq [[command item] {"установи бомбу" :bomb "перекрой проход" :barricade
+                          "активируй щит" :shield "ускорься" :speed}]
+    (is (= {:type :use-item :item item} (protocol/parse-command command))))
+  (is (= {:type :use-item :item :freeze :target "Bot"}
+         (protocol/parse-command "ЗАМОРОЗЬ\t Bot")))
+  (is (= {:type :format} (protocol/parse-command "заморозь"))))
+
+(deftest item-records-and-removals-use-the-protocol-format
+  (let [before {:revision 3 :round 1 :phase :playing :deadline 315000 :next-item-at 45000
+                :maze ["....."]
+                :players {"alice" {:name "Alice" :role :player :position [0 0] :score 3
+                                   :item :barricade :frozen-until 3000 :shield? true :speed-until 7000}}
+                :items {[1 0] :freeze}
+                :bombs {[2 0] {:owner "Bot" :arm 2100 :expires 30100}}
+                :barricades {[3 0] {:owner "Alice" :expires 11000}}}
+        after (-> before
+                  (assoc :revision 4 :next-item-at 75000 :items {} :bombs {} :barricades {})
+                  (update-in [:players "alice"] dissoc :shield?))
+        snapshot (protocol/snapshot before 1000)]
+    (is (= ["Следующий предмет 45000" "Строка 0 ....."
+            "Игрок Alice игрок 0 0 3 баррикада 3000 1 7000 0"
+            "Предмет 1 0 заморозка" "Бомба 2 0 Bot 2100 30100"
+            "Баррикада 3 0 Alice 11000"]
+           (subvec snapshot 2 8)))
+    (is (= ["Обновление 4 2000" "Следующий предмет 75000"
+            "Игрок Alice игрок 0 0 3 баррикада 3000 0 7000 0"
+            "Удали предмет 1 0" "Удали бомбу 2 0" "Удали баррикаду 3 0"
+            "Конец обновления"]
+           (protocol/update-block before after 2000)))))
+
 (deftest winning-pickup-is-one-update
   (let [alice {:name "Alice" :role :player :position [3 3] :score 27}
         before {:revision 8 :round 1 :phase :playing :deadline 300000
