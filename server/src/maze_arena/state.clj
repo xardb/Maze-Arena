@@ -76,6 +76,11 @@
         (and (= phase :playing) (expired? deadline now-ms))
         (alter world finish-round (leaders players) now-ms)
 
+        (and (= phase :results) (expired? deadline now-ms))
+        (if (enough-players? players)
+          (alter world start-round now-ms)
+          (alter world assoc :phase :waiting :deadline 0 :treasures {} :winners []))
+
         (and (= phase :playing) (< (count (:treasures @world)) 5))
         (alter world refill-treasures now-ms)))))
 
