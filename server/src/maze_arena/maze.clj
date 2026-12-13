@@ -37,3 +37,14 @@
     (let [target [(+ x dx) (+ y dy)]]
       (when (passable? board target)
         target))))
+
+(defn reachable-cells [board starts blocked]
+  ;; A player on a barricade can leave it, but no step can enter it.
+  (loop [pending (into clojure.lang.PersistentQueue/EMPTY starts), seen (set starts)]
+    (if-let [cell (peek pending)]
+      (let [neighbors (into [] (comp (keep #(step board cell %))
+                                     (remove blocked)
+                                     (remove seen))
+                            (keys offsets))]
+        (recur (into (pop pending) neighbors) (into seen neighbors)))
+      seen)))
