@@ -48,7 +48,7 @@ def format_timers(game_state, now_ms):
 # цветовые пары curses: ключ -> номер пары
 COLOR_PAIR_IDS = {
     "wall": 1,
-    "treasure": 2,
+    "treasure1": 2,
     "item": 3,
     "bomb": 4,
     "barricade": 5,
@@ -59,11 +59,18 @@ COLOR_PAIR_IDS = {
     "bot": 10,
     "ok": 11,
     "pending": 12,
+    "treasure3": 13,
+    "treasure5": 14,
+    "freeze": 15,
+    "shield": 16,
+    "speed": 17,
 }
 
 COLOR_DEFINITIONS = {
     "wall": curses.COLOR_BLUE,
-    "treasure": curses.COLOR_YELLOW,
+    "treasure1": curses.COLOR_YELLOW,
+    "treasure3": curses.COLOR_YELLOW,
+    "treasure5": curses.COLOR_YELLOW,
     "item": curses.COLOR_MAGENTA,
     "bomb": curses.COLOR_RED,
     "barricade": curses.COLOR_RED,
@@ -74,16 +81,37 @@ COLOR_DEFINITIONS = {
     "bot": curses.COLOR_RED,
     "ok": curses.COLOR_GREEN,
     "pending": curses.COLOR_YELLOW,
+    "freeze": curses.COLOR_CYAN,
+    "shield": curses.COLOR_BLUE,
+    "speed": curses.COLOR_GREEN,
+}
+
+# расширенная палитра для сокровищ (оранжевый и золотой)
+COLOR_256_OVERRIDES = {
+    "treasure3": 208,
+    "treasure5": 220,
 }
 
 PLAYER_COLORS = ["player1", "player2", "player3", "player4"]
+
+# тип предмета -> (символ, цветовой ключ, жирность)
+ITEM_STYLES = {
+    "бомба": ("o ", "bomb", True),
+    "баррикада": ("XX", "barricade", True),
+    "заморозка": ("* ", "freeze", True),
+    "щит": ("[]", "shield", True),
+    "ускорение": (">>", "speed", True),
+}
 
 
 def setup_colors():
     """Инициализировать цветовые пары. Вызывать внутри curses.wrapper."""
     curses.start_color()
     curses.use_default_colors()  # -1 = цвет фона терминала (тёмный)
+    has_256 = curses.COLORS >= 256
     for key, color in COLOR_DEFINITIONS.items():
+        if has_256 and key in COLOR_256_OVERRIDES:
+            color = COLOR_256_OVERRIDES[key]
         curses.init_pair(COLOR_PAIR_IDS[key], color, -1)
 
 
@@ -102,29 +130,46 @@ def player_color_key(game_state, name):
     return PLAYER_COLORS[index % len(PLAYER_COLORS)]
 
 
-def cell_at(game_state, x, y):
+def player_cell_text(here, own_name):
+    """Текст клетки с игроками: свой всегда справа, nA при двух и более чужих."""
+    if own_name in here:
+        own_initial = own_name[0].upper()
+        others = [n for n in here if n != own_name]
+        if len(others) >= 2:
+            return f"{len(others)}{own_initial}"
+        if len(others) == 1:
+            return f"{others[0][0].upper()}{own_initial}"
+        return f" {own_initial}"
+    initials = "".join(n[0].upper() for n in here[:2])
+    return initials.ljust(CELL_WIDTH)
+
+
+def cell_at(game_state, x, y, own_name=None):
     """Содержимое клетки: (текст, цветовой ключ, жирность).
 
     Чистая функция без curses — легко тестировать. Приоритет:
-    игроки > бомба > баррикада > предмет > сокровище > стена/пол.
-    На одной клетке может быть несколько игроков — показываем инициалы.
+    игроки > лежащий предмет > сокровище > стена/пол.
     """
     here = sorted(n for n, p in game_state.players.items()
                   if p["x"] == x and p["y"] == y)
     if here:
-        initials = "".join(n[0].upper() for n in here[:2])
-        return initials.ljust(CELL_WIDTH), player_color_key(game_state, here[0]), True
+        color_owner = own_name if own_name in here else here[0]
+        return (player_cell_text(here, own_name),
+                player_color_key(game_state, color_owner), True)
     if (x, y) in game_state.bombs:
-        return "* ".ljust(CELL_WIDTH), "bomb", True
+        return "o ", "bomb", True
     if (x, y) in game_state.barricades:
         return "XX", "barricade", True
     if (x, y) in game_state.items:
-        return "! ", "item", True
+        item_type = game_state.items[(x, y)]
+        return ITEM_STYLES.get(item_type, ("! ", "item", True))
     if (x, y) in game_state.treasures:
-        return f"{game_state.treasures[(x, y)]} ", "treasure", True
+        value = game_state.treasures[(x, y)]
+        color = {1: "treasure1", 3: "treasure3", 5: "treasure5"}.get(value, "treasure1")
+        return "▗▖", color, value >= 3
     row = game_state.maze[y] if y < len(game_state.maze) else ""
     if x < len(row) and row[x] == "#":
-        return "##", "wall", False
+        return "██", "wall", False
     return "  ", "wall", False
 
 
@@ -135,13 +180,13 @@ def draw_maze(screen, game_state, own_name):
         return
     for y, row in enumerate(game_state.maze):
         for x in range(len(row)):
-            text, color, bold = cell_at(game_state, x, y)
+            text, color, bold = cell_at(game_state, x, y, own_name)
             screen.addstr(MAZE_TOP + y, MAZE_LEFT + x * CELL_WIDTH,
                           text, attr(color, bold))
     # своего игрока выделяем инверсией
     own = game_state.players.get(own_name)
     if own:
-        text, color, _ = cell_at(game_state, own["x"], own["y"])
+        text, color, _ = cell_at(game_state, own["x"], own["y"], own_name)
         screen.addstr(MAZE_TOP + own["y"], MAZE_LEFT + own["x"] * CELL_WIDTH,
                       text, attr(color, bold=True) | curses.A_REVERSE)
 
