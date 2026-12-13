@@ -107,7 +107,12 @@
                 (is (= "Обновление 5 315010" (first result)))
                 (is (some #{"Раунд 1 итоги 330010"} result))
                 (is (= result (block b-in "Конец обновления"))))
-              (is (str/starts-with? (next-line a-in) "Ошибка NOT_PLAYING ")))
+              (is (str/starts-with? (next-line a-in) "Ошибка NOT_PLAYING "))
+              (reset! clock 330010)
+              (let [snapshot (block a-in "Конец состояния")]
+                (is (= ["Состояние 6 330010" "Раунд 2 игра 630010"] (take 2 snapshot)))
+                (is (some #{"Событие Раунд 2 начался"} snapshot))
+                (is (= snapshot (block b-in "Конец состояния")))))
             (send! b-out "выйди из игры")
             (is (= "До свидания" (next-line b-in)))
             (is (some #{"Удали игрока Bot"} (block a-in "Конец обновления"))))

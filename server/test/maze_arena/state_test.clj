@@ -62,6 +62,42 @@
     (is (= {:phase :results :deadline 330000 :winners ["Alice" "Bot"]}
            (select-keys @world [:phase :deadline :winners])))))
 
+(deftest results-expiration-starts-a-new-round
+  (let [world (state/new-state)]
+    (state/register! world "Alice" :player)
+    (state/register! world "Bot" :bot)
+    (dosync
+      (alter world assoc :phase :results :round 1 :deadline 330000
+             :winners ["Alice"])
+      (alter world update-in [:players "alice"] assoc :score 30 :move-at 315500))
+    (state/advance-phase! world 329999)
+    (is (= :results (:phase @world)))
+    (state/advance-phase! world 330000)
+    (is (= {:phase :playing :round 2 :deadline 630000 :winners []}
+           (select-keys @world [:phase :round :deadline :winners])))
+    (let [players (vals (:players @world))]
+      (is (every? #(= [0 0] ((juxt :score :move-at) %)) players))
+      (is (= 2 (count (set (map :position players))))))
+    (is (= 5 (count (:treasures @world))))))
+
+(deftest results-expiration-waits-for-missing-players
+  (let [world (state/new-state)]
+    (state/register! world "Alice" :player)
+    (state/register! world "Bot" :bot)
+    (dosync
+      (alter world assoc :phase :results :round 1 :deadline 330000
+             :winners ["Alice"] :treasures {[7 7] 3}))
+    (state/unregister! world "Bot")
+    (state/advance-phase! world 329999)
+    (is (= :results (:phase @world)))
+    (state/advance-phase! world 330000)
+    (is (= {:phase :waiting :round 1 :deadline 0 :winners [] :treasures {}}
+           (select-keys @world [:phase :round :deadline :winners :treasures])))
+    (is (= :ok (state/register! world "Bot" :bot)))
+    (state/advance-phase! world 330001)
+    (is (= {:phase :preparing :round 1 :deadline 345001}
+           (select-keys @world [:phase :round :deadline])))))
+
 (deftest timer-refills-only-reachable-and-free-cells
   (let [world (ref (assoc @(state/new-state)
                           :phase :playing
