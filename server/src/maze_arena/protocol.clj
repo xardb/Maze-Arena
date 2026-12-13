@@ -28,16 +28,18 @@
 (def ^:private directions
   {"север" :north "юг" :south "запад" :west "восток" :east})
 
+(def ^:private no-winners-marker "-")
+
 (defn parse-command [line]
   (let [line (str/replace (str/trim line) #"[ \t]+" " ")
         words (str/split (str/lower-case line) #" ")]
     (cond
       (str/blank? line) {:type :format}
       (= "подключись" (first words))
-      (if-let [[_ role name]
-               (re-matches #"(?iu:подключись как (игрок|бот)) ([A-Za-z0-9_-]{1,16})" line)]
-        {:type :join :name name :role (if (= "бот" (str/lower-case role)) :bot :player)}
-        {:type :format})
+      (let [[_ role name] (re-matches #"(?iu:подключись как (игрок|бот)) ([A-Za-z0-9_-]{1,16})" line)]
+        (if (and name (not= no-winners-marker name))
+          {:type :join :name name :role (if (= "бот" (str/lower-case role)) :bot :player)}
+          {:type :format}))
       (and (= 3 (count words)) (= ["иди" "на"] (subvec words 0 2))
            (contains? directions (peek words)))
       {:type :move :direction (directions (peek words))}
@@ -79,7 +81,7 @@
   (str "Сокровище " x " " y " " value))
 
 (defn- winners-line [world]
-  (str "Победители " (if (seq (:winners world)) (str/join " " (:winners world)) "-")))
+  (str "Победители " (if (seq (:winners world)) (str/join " " (:winners world)) no-winners-marker)))
 
 (defn snapshot [world now-ms]
   (into [(str "Состояние " (:revision world) " " now-ms)
