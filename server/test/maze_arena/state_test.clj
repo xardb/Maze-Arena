@@ -46,6 +46,22 @@
            (select-keys @world [:phase :deadline :winners])))
     (is (= :not-playing (state/move! world "Alice" :east 600)))))
 
+(deftest round-timeout-declares-all-leaders
+  (let [world (ref (assoc @(state/new-state)
+                          :phase :playing :round 1 :deadline 315000
+                          :maze ["........."]
+                          :treasures (into {} (for [x (range 4 9)] [[x 0] 1]))
+                          :players {"alice" {:name "Alice" :role :player :position [0 0] :score 8}
+                                    "bob" {:name "Bob" :role :player :position [2 0] :score 3}
+                                    "bot" {:name "Bot" :role :bot :position [3 0] :score 8}}))]
+    (state/advance-phase! world 314999)
+    (is (= :playing (:phase @world)))
+    (is (= :not-playing (state/move! world "Alice" :east 315000)))
+    (is (= [0 0] (get-in @world [:players "alice" :position])))
+    (state/advance-phase! world 315000)
+    (is (= {:phase :results :deadline 330000 :winners ["Alice" "Bot"]}
+           (select-keys @world [:phase :deadline :winners])))))
+
 (deftest timer-refills-only-reachable-and-free-cells
   (let [world (ref (assoc @(state/new-state)
                           :phase :playing
