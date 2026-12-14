@@ -2,7 +2,9 @@
 :- module(knowledge, [
     update_fact/1,
     remove_fact/1,
-    clear_knowledge/0
+    clear_knowledge/0,
+    map_row/2,
+    barricade/4
 ]).
 
 % Динамические факты игрового состояния
