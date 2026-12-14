@@ -26,6 +26,11 @@ message(round(Number, Phase, Deadline)) -->
     number(Deadline),
     { atom_string(Phase, PhaseText) }.
 
+% Время появления следующего предмета
+message(next_item(Deadline)) -->
+    "Следующий предмет", space,
+    number(Deadline).
+
 % Строка карты
 message(map_row(Y, Row)) -->
     "Строка", space,
@@ -92,11 +97,12 @@ message(update_end) -->
 % Победители
 message(winners(Names)) -->
     "Победители", space,
-    token(Text),
+    remainder(Codes),
     {
+        string_codes(Text, Codes),
         ( Text = "-"
         -> Names = []
-        ;  split_string(Text, ",", "", Names)
+        ;  split_string(Text, " ", "", Names)
         )
     }.
 
@@ -104,6 +110,42 @@ message(winners(Names)) -->
 message(server_time(Time)) -->
     "Время", space,
     number(Time).
+% Событие сервера
+message(event(Text)) -->
+    "Событие", space,
+    remainder(Codes),
+    { string_codes(Text, Codes) }.
+
+
+
+% Удаление игрока
+message(remove_player(Name)) -->
+    "Удали игрока", space,
+    token(Name).
+
+% Удаление сокровища
+message(remove_treasure(X, Y)) -->
+    "Удали сокровище", space,
+    number(X), space,
+    number(Y).
+
+% Удаление предмета
+message(remove_item(X, Y)) -->
+    "Удали предмет", space,
+    number(X), space,
+    number(Y).
+
+% Удаление бомбы
+message(remove_bomb(X, Y)) -->
+    "Удали бомбу", space,
+    number(X), space,
+    number(Y).
+
+% Удаление баррикады
+message(remove_barricade(X, Y)) -->
+    "Удали баррикаду", space,
+    number(X), space,
+    number(Y).
 
 % Вспомогательные правила
 
@@ -144,3 +186,10 @@ token_rest([]) --> [].
 non_space(Code) -->
     [Code],
     { \+ code_type(Code, space) }.
+
+remainder([Code|Rest]) -->
+    [Code],
+    remainder(Rest).
+
+remainder([]) -->
+    [].
