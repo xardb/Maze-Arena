@@ -25,11 +25,18 @@
         (recur (.readLine reader) (conj lines line)))
       (throw (ex-info "Connection closed before end of block" {:lines lines})))))
 
+(defn- game-flow-shuffle [cells]
+  ;; Place Alice and Bot first, then five treasures to Alice's east.
+  (let [preferred (zipmap [[5 3] [13 13] [6 3] [7 3] [8 3] [9 3] [10 3]]
+                          (range))]
+    (vec (sort-by (juxt #(get preferred % (count preferred)) identity) cells))))
+
 (deftest clients-receive-complete-blocks-in-revision-order
-  (if-let [serve! (ns-resolve 'maze-arena.network 'serve!)]
+  (with-redefs [clojure.core/shuffle game-flow-shuffle
+                clojure.core/rand-nth last]
     (with-open [server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
       (let [clock (atom 10)
-            serving (future (serve! server (fn [] @clock)))
+            serving (future (network/serve! server (fn [] @clock)))
             port (.getLocalPort server)]
         (try
           (with-open [alice (Socket. "127.0.0.1" port)
@@ -54,27 +61,12 @@
             (is (str/starts-with? (next-line a-in) "Ошибка NOT_PLAYING "))
             (reset! clock 15010)
             (let [snapshot (block a-in "Конец состояния")
-                  [x y] (->> snapshot
-                             (some #(re-matches #"Игрок Alice игрок (\d+) (\d+) .*" %))
-                             rest
-                             (mapv parse-long))
-                  board (vec (for [line snapshot
-                                   :let [row (re-matches #"Строка \d+ ([.#]+)" line)]
-                                   :when row] (second row)))
-                  treasures (into {} (for [line snapshot
-                                           :let [record (re-matches #"Сокровище (\d+) (\d+) (\d+)" line)]
-                                           :when record
-                                           :let [[tx ty value] (map parse-long (rest record))]]
-                                       [[tx ty] value]))
-                  [command tx ty] (some (fn [[_ tx ty :as step]]
-                                          (when (= \. (get (get board ty) tx)) step))
-                                        [["иди на север" x (dec y)]
-                                         ["иди на юг" x (inc y)]
-                                         ["иди на запад" (dec x) y]
-                                         ["иди на восток" (inc x) y]])]
+                  command "иди на восток"]
               (is (= "Состояние 3 15010" (first snapshot)))
-              (is (= 5 (count treasures)))
-              (is (= "Состояние 3 15010" (first (block b-in "Конец состояния"))))
+              (is (some #{"Игрок Alice игрок 5 3 0 нет 0 0 0 0"} snapshot))
+              (is (some #{"Сокровище 6 3 5"} snapshot))
+              (is (= 5 (count (filter #(str/starts-with? % "Сокровище ") snapshot))))
+              (is (= snapshot (block b-in "Конец состояния")))
               (is (= "Время 15010" (.readLine b-in)))
               (with-open [late (Socket. "127.0.0.1" port)
                           in (io/reader late :encoding "UTF-8")
@@ -84,14 +76,13 @@
                 (is (str/starts-with? (next-line in) "Ошибка ROUND_ACTIVE "))
                 (is (nil? (.readLine in))))
               (send! a-out command)
-              (let [update (block a-in "Конец обновления")
-                    score (get treasures [tx ty] 0)]
+              (let [update (block a-in "Конец обновления")]
                 (is (= "Обновление 4 15010" (first update)))
-                (is (some #{(str "Игрок Alice игрок " tx " " ty " " score " нет 0 0 0 15510")} update))
-                (is (some #{(str "Событие Игрок Alice переместился в " tx " " ty)} update))
-                (when (pos? score)
-                  (is (some #{(str "Удали сокровище " tx " " ty)} update))
-                  (is (some #(str/starts-with? % "Сокровище ") update)))
+                (is (some #{"Игрок Alice игрок 6 3 5 нет 0 0 0 15510"} update))
+                (is (some #{"Удали сокровище 6 3"} update))
+                (is (= ["Сокровище 5 3 5"] (filter #(str/starts-with? % "Сокровище ") update)))
+                (is (some #{"Событие Игрок Alice переместился в 6 3"} update))
+                (is (some #{"Событие Игрок Alice подобрал сокровище 5"} update))
                 (is (= update (block b-in "Конец обновления"))))
               (is (= "Команда выполнена 4" (next-line a-in)))
               (send! a-out command)
@@ -102,25 +93,52 @@
               (is (= "Состояние 4 15010" (first (block a-in "Конец состояния"))))
               (send! a-out "покажи управление")
               (is (= "Справка" (first (block a-in "Конец справки"))))
-              (reset! clock 315010)
+              (doseq [[revision time] [[5 15510] [6 16010] [7 16510] [8 17010]]]
+                (reset! clock time)
+                (send! a-out command)
+                (let [update (block a-in "Конец обновления")]
+                  (is (= (str "Обновление " revision " " time) (first update)))
+                  (is (= update (block b-in "Конец обновления"))))
+                (is (= (str "Команда выполнена " revision) (next-line a-in))))
+              (reset! clock 17510)
+              ;; The last eastward pickup refilled the cell Alice just left.
+              (send! a-out "иди на запад")
+              (let [result (block a-in "Конец обновления")]
+                (is (= "Обновление 9 17510" (first result)))
+                (is (some #{"Игрок Alice игрок 9 3 30 нет 0 0 0 18010"} result))
+                (is (some #{"Удали сокровище 9 3"} result))
+                (is (some #{"Событие Игрок Alice подобрал сокровище 5"} result))
+                (is (some #{"Раунд 1 итоги 32510"} result))
+                (is (some #{"Победители Alice"} result))
+                (is (some #{"Событие Раунд 1 завершён"} result))
+                (is (= result (block b-in "Конец обновления"))))
+              (is (= "Команда выполнена 9" (next-line a-in)))
+              (send! a-out command)
+              (is (str/starts-with? (next-line a-in) "Ошибка NOT_PLAYING "))
+              (reset! clock 32510)
+              (let [snapshot (block a-in "Конец состояния")]
+                (is (= ["Состояние 10 32510" "Раунд 2 игра 332510"] (take 2 snapshot)))
+                (is (some #{"Событие Раунд 2 начался"} snapshot))
+                (is (some #{"Игрок Alice игрок 5 3 0 нет 0 0 0 0"} snapshot))
+                (is (= snapshot (block b-in "Конец состояния"))))
+              (reset! clock 332510)
               (send! a-out command)
               (let [result (block a-in "Конец обновления")]
-                (is (= "Обновление 5 315010" (first result)))
-                (is (some #{"Раунд 1 итоги 330010"} result))
+                (is (= "Обновление 11 332510" (first result)))
+                (is (some #{"Раунд 2 итоги 347510"} result))
                 (is (= result (block b-in "Конец обновления"))))
               (is (str/starts-with? (next-line a-in) "Ошибка NOT_PLAYING "))
-              (reset! clock 330010)
+              (reset! clock 347510)
               (let [snapshot (block a-in "Конец состояния")]
-                (is (= ["Состояние 6 330010" "Раунд 2 игра 630010"] (take 2 snapshot)))
-                (is (some #{"Событие Раунд 2 начался"} snapshot))
+                (is (= ["Состояние 12 347510" "Раунд 3 игра 647510"] (take 2 snapshot)))
+                (is (some #{"Событие Раунд 3 начался"} snapshot))
                 (is (= snapshot (block b-in "Конец состояния")))))
             (send! b-out "выйди из игры")
             (is (= "До свидания" (next-line b-in)))
             (is (some #{"Удали игрока Bot"} (block a-in "Конец обновления"))))
           (finally
             (.close server)
-            (deref serving 3000 nil)))))
-    (is false "TCP server must expose its accept loop for a bound socket")))
+            (deref serving 3000 nil)))))))
 
 (deftest item-action-publishes-the-state-before-acknowledging
   (let [world (state/new-state)
