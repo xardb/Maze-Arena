@@ -16,7 +16,7 @@ locale.setlocale(locale.LC_ALL, "")  # чтобы curses корректно чи
 
 from network import TcpClient
 from state import StateHandler
-from controls import ARROW_COMMANDS, CommandGate, MAX_INPUT_LEN
+from controls import ARROW_COMMANDS, CommandGate, MAX_INPUT_LEN, QUERY_COMMANDS
 import ui
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
@@ -67,12 +67,30 @@ def connect_and_join(host, port, name):
 
 
 class UiState:
-    """Состояние строки ввода и последнего статуса команды."""
+    """Состояние строки ввода, окна справки и статуса команды."""
 
     def __init__(self):
         self.input_mode = False
         self.buffer = ""
         self.gate = CommandGate()
+        self.help_lines = []
+        self.help_open = False
+        self.in_help_block = False
+
+    def feed_line(self, line):
+        """Перехватить строки блока Справка ... Конец справки."""
+        if line == "Справка":
+            self.in_help_block = True
+            self.help_lines = []
+            self.help_open = True
+            return True
+        if self.in_help_block:
+            if line == "Конец справки":
+                self.in_help_block = False
+            else:
+                self.help_lines.append(line)
+            return True
+        return False
 
 
 def handle_key(key, ui_state, client, closed):
@@ -89,6 +107,27 @@ def handle_key(key, ui_state, client, closed):
     is_esc = key in (27, "\x1b")
     is_backspace = key in (curses.KEY_BACKSPACE, 127, 8, "\x7f", "\x08")
 
+    if key == curses.KEY_F1:
+        # запрос справки — не игровая команда, шлём без CommandGate
+        ui_state.help_open = True
+        try:
+            client.send_line("покажи управление")
+        except OSError:
+            pass
+        return False
+
+    if ui_state.help_open:
+        if is_esc or key == curses.KEY_F1:
+            ui_state.help_open = False
+        elif key in ARROW_COMMANDS:
+            # первое движение закрывает справку и сразу делает шаг
+            ui_state.help_open = False
+            gate.try_send(ARROW_COMMANDS[key], client.send_line)
+        elif is_enter:
+            ui_state.help_open = False
+            ui_state.input_mode = True
+        return False
+
     if ui_state.input_mode:
         if is_esc:
             ui_state.input_mode = False
@@ -97,7 +136,12 @@ def handle_key(key, ui_state, client, closed):
             command = ui_state.buffer.strip()
             ui_state.input_mode = False
             ui_state.buffer = ""
-            if command:
+            if command in QUERY_COMMANDS:
+                try:
+                    client.send_line(command)
+                except OSError:
+                    pass
+            elif command:
                 gate.try_send(command, client.send_line)
         elif is_backspace:
             ui_state.buffer = ui_state.buffer[:-1]
@@ -135,12 +179,20 @@ def main(screen, client, name, address):
     ui_state = UiState()
     closed = False
 
+    # при первом подключении сразу запрашиваем справку (не останавливает игру)
+    try:
+        client.send_line("покажи управление")
+    except OSError:
+        pass
+
     while True:
         # забрать все строки, накопившиеся с прошлой итерации
         while True:
             line = client.poll()
             if line is None:
                 break
+            if ui_state.feed_line(line):
+                continue
             ui_state.gate.handle_line(line)
             # обработчик состояния может попросить ресинхронизацию
             for command in handler.feed(line):
