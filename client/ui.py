@@ -162,7 +162,8 @@ def cell_at(game_state, x, y, own_name=None, now_ms=0, blink_on=True):
     if (x, y) in game_state.bombs:
         return "()", "bomb", blink_on
     if (x, y) in game_state.barricades:
-        return "XX", "barricade", True
+        # установленная баррикада выглядит как временная стена
+        return "XX", "wall", True
     if (x, y) in game_state.items:
         item_type = game_state.items[(x, y)]
         return ITEM_STYLES.get(item_type, ("! ", "item", True))
