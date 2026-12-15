@@ -10,6 +10,8 @@ main.py — главный цикл.
 
 import curses
 import re
+import textwrap
+import time
 from controls import DEFAULT_HINT
 
 MIN_WIDTH = 100   # минимальный размер терминала
@@ -144,11 +146,12 @@ def player_cell_text(here, own_name):
     return initials.ljust(CELL_WIDTH)
 
 
-def cell_at(game_state, x, y, own_name=None):
-    """Содержимое клетки: (текст, цветовой ключ, жирность).
+def cell_at(game_state, x, y, own_name=None, now_ms=0, blink_on=True):
+    """Содержимое клетки: (текст, цветовой ключ, яркость).
 
     Чистая функция без curses — легко тестировать. Приоритет:
     игроки > лежащий предмет > сокровище > стена/пол.
+    Установленная бомба — «()» и мигает; предмет-бомба — статичный «o ».
     """
     here = sorted(n for n, p in game_state.players.items()
                   if p["x"] == x and p["y"] == y)
@@ -157,7 +160,7 @@ def cell_at(game_state, x, y, own_name=None):
         return (player_cell_text(here, own_name),
                 player_color_key(game_state, color_owner), True)
     if (x, y) in game_state.bombs:
-        return "o ", "bomb", True
+        return "()", "bomb", blink_on
     if (x, y) in game_state.barricades:
         return "XX", "barricade", True
     if (x, y) in game_state.items:
@@ -178,11 +181,22 @@ def draw_maze(screen, game_state, own_name):
     if not game_state.maze:
         screen.addstr(MAZE_TOP, MAZE_LEFT, "Ожидание состояния от сервера...")
         return
+    now_ms = game_state.estimated_now_ms()
+    monotonic = time.monotonic()
     for y, row in enumerate(game_state.maze):
         for x in range(len(row)):
-            text, color, bold = cell_at(game_state, x, y, own_name)
+            blink_on = True
+            if (x, y) in game_state.bombs:
+                # программное мигание ловушки; после активации — чаще
+                armed = now_ms >= game_state.bombs[(x, y)]["arm"]
+                rate = 6 if armed else 3  # переключений в секунду
+                blink_on = int(monotonic * rate) % 2 == 0
+            text, color, bright = cell_at(game_state, x, y, own_name, now_ms, blink_on)
+            cell_attr = attr(color, bright)
+            if color == "bomb" and not bright:
+                cell_attr = attr("bomb") | curses.A_DIM
             screen.addstr(MAZE_TOP + y, MAZE_LEFT + x * CELL_WIDTH,
-                          text, attr(color, bold))
+                          text, cell_attr)
     # своего игрока выделяем инверсией
     own = game_state.players.get(own_name)
     if own:
@@ -281,6 +295,65 @@ def draw_bottom_bar(screen, height, width, closed, ui_state):
         screen.move(input_row, cursor_x)
 
 
+def draw_box(screen, top, left, box_width, box_height, title):
+    """Нарисовать затеняющую рамку поверх экрана и вернуть внутренние координаты."""
+    screen.addstr(top, left, "┌" + "─" * (box_width - 2) + "┐")
+    for row in range(1, box_height - 1):
+        screen.addstr(top + row, left, "│" + " " * (box_width - 2) + "│")
+    screen.addstr(top + box_height - 1, left, "└" + "─" * (box_width - 2) + "┘")
+    screen.addstr(top, left + 2, f" {title} ", attr("pending", bold=True))
+    return top + 1, left + 2, box_width - 4
+
+
+def draw_help_overlay(screen, help_lines):
+    """Окно справки поверх игрового поля."""
+    height, width = screen.getmaxyx()
+    box_width = min(78, width - 6)
+    wrapped = []
+    for line in help_lines:
+        if line.strip():
+            wrapped.extend(textwrap.wrap(line, box_width - 4) or [""])
+        else:
+            wrapped.append("")
+    if not wrapped:
+        wrapped = ["Загрузка справки..."]
+    box_height = min(height - 4, len(wrapped) + 3)
+    top = max(1, (height - box_height) // 2)
+    left = (width - box_width) // 2
+    inner_y, inner_x, inner_w = draw_box(screen, top, left, box_width, box_height,
+                                         "СПРАВКА (Esc — закрыть)")
+    for index, line in enumerate(wrapped[:box_height - 2]):
+        screen.addstr(inner_y + index, inner_x, line[:inner_w])
+
+
+def draw_results_overlay(screen, game_state, own_name):
+    """Окно итогов матча: победители или ничья, счёт и отсчёт до нового раунда."""
+    height, width = screen.getmaxyx()
+    box_width = min(56, width - 6)
+    now_ms = game_state.estimated_now_ms()
+    left = (width - box_width) // 2
+
+    if game_state.winners:
+        verdict = "Победитель: " + ", ".join(game_state.winners)
+    else:
+        verdict = "Ничья!"
+    lines = [verdict, ""]
+    for place, label, score in leaderboard_rows(game_state, own_name):
+        lines.append(f"{place}. {label:<24} {score:>3} очков")
+    if game_state.round_deadline > now_ms:
+        left_sec = (game_state.round_deadline - now_ms + 999) // 1000
+        lines.extend(["", f"Новый раунд через {left_sec} с"])
+
+    box_height = len(lines) + 3
+    top = max(1, (height - box_height) // 2)
+    inner_y, inner_x, inner_w = draw_box(screen, top, left, box_width, box_height,
+                                         f"ИТОГИ РАУНДА {game_state.round_number}")
+    for index, line in enumerate(lines):
+        bold = index == 0
+        screen.addstr(inner_y + index, inner_x, line[:inner_w],
+                      attr("ok", bold=True) if bold else 0)
+
+
 def draw_screen(screen, name, address, closed, game_state, ui_state):
     """Отрисовать весь экран."""
     screen.erase()
@@ -326,4 +399,11 @@ def draw_screen(screen, name, address, closed, game_state, ui_state):
                       ("- " + event)[:width - LOG_LEFT - 2])
 
     draw_bottom_bar(screen, height, width, closed, ui_state)
+
+    # модальные окна поверх игрового поля (сеть и состояние продолжают обновляться)
+    if not closed and game_state.phase == "итоги":
+        draw_results_overlay(screen, game_state, name)
+    if not closed and ui_state.help_open:
+        draw_help_overlay(screen, ui_state.help_lines)
+
     screen.refresh()
