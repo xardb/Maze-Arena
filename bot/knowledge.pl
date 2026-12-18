@@ -3,8 +3,12 @@
     update_fact/1,
     remove_fact/1,
     clear_knowledge/0,
+    set_my_name/1,
+    my_name/1,
     map_row/2,
-    barricade/4
+    barricade/4,
+    treasure/3,
+    player/10
 ]).
 
 % Динамические факты игрового состояния
@@ -17,6 +21,14 @@
 :- dynamic round/3.
 :- dynamic next_item/1.
 :- dynamic winners/1.
+
+% Имя бота 
+:- dynamic my_name/1.
+
+set_my_name(Name) :-
+    atom_string(Name, Text),
+    retractall(my_name(_)),
+    assertz(my_name(Text)).
 
 % Обновление игрока по имени
 update_fact(Player) :-

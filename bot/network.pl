@@ -3,6 +3,7 @@
 
 :- use_module(library(socket)).
 :- use_module(library(readutil)).
+:- use_module(knowledge).
 :- use_module(parser).
 :- use_module(state_sync).
 
@@ -36,6 +37,7 @@ close_streams(In, Out) :-
 
 run_session(In, Out, Name) :-
     reset_sync,
+    set_my_name(Name),
     format(string(Join), 'подключись как бот ~w', [Name]),
     send_line(Out, Join),
     session_loop(In, Out).
@@ -70,7 +72,7 @@ handle(Message, In, Out) :-
     react(Result, Out),
     session_loop(In, Out).
 
-% Пока бот не играет получил состояние и вышел
+% Пока бот не играет: получил состояние и вышел
 react(block(full, _, _, applied), Out) :-
     !,
     send_line(Out, "выйди из игры").
