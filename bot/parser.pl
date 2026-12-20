@@ -4,7 +4,7 @@
 % Разбор строки в Prolog-терм
 parse_message(Line, Message) :-
     string_codes(Line, Codes),
-    phrase(message(Message), Codes).
+    once(phrase(message(Message), Codes)).
 
 % Заголовок полного состояния
 message(state(Revision, Time)) -->
@@ -146,6 +146,30 @@ message(remove_barricade(X, Y)) -->
     "Удали баррикаду", space,
     number(X), space,
     number(Y).
+
+% Ответы сервера
+message(joined(Name)) -->
+    "Подключён", space,
+    token(Name).
+
+message(command_ok(Revision)) -->
+    "Команда выполнена", space,
+    number(Revision).
+
+message(error(Code, Text)) -->
+    "Ошибка", space,
+    token(Code), space,
+    remainder(Codes),
+    { string_codes(Text, Codes) }.
+
+message(goodbye) -->
+    "До свидания".
+
+message(help_start) -->
+    "Справка".
+
+message(help_end) -->
+    "Конец справки".
 
 % Вспомогательные правила
 
