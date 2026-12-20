@@ -96,7 +96,7 @@
             (publish! sessions change now-ms)))))))
 
 (defn- command! [{:keys [lock world sessions clock] :as game} session name
-                 {:keys [type direction item target]}]
+                 {:keys [type direction item]}]
   (locking lock
     (let [now-ms (clock)]
       (advance-phase! game now-ms)
@@ -109,7 +109,7 @@
         (:move :use-item)
         (let [action (case type
                        :move #(state/move-with-events! world name direction now-ms)
-                       :use-item #(state/use-item! world name item target now-ms))
+                       :use-item #(state/use-item! world name item now-ms))
               {:keys [result after] :as change} (change-world! world action)]
           (if (map? result)
             (do (publish! sessions change now-ms)

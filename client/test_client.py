@@ -34,7 +34,7 @@ FULL_SNAPSHOT = [
     "Следующий предмет 30000",
     "Строка 0 ###############",
     "Строка 1 #.............#",
-    "Игрок Artemiy игрок 5 7 12 бомба 13500 1 14000 10500",
+    "Игрок Artemiy игрок 5 7 12 бомба 0 1 14000 10500",
     "Игрок Bot1 бот 1 1 15 нет 0 0 0 0",
     "Игрок Vova игрок 3 3 12 нет 0 0 0 0",
     "Сокровище 3 4 1",
@@ -55,7 +55,7 @@ class ProtocolTests(unittest.TestCase):
         kind, name, data = parse_record("Игрок Vova игрок 5 7 12 бомба 0 1 0 500")
         self.assertEqual((kind, name, data["score"], data["shield"]), ("player", "Vova", 12, 1))
         self.assertEqual(parse_record("Сокровище 3 4 5"), ("treasure", (3, 4), 5))
-        self.assertEqual(parse_record("Предмет 2 2 заморозка"), ("item", (2, 2), "заморозка"))
+        self.assertEqual(parse_record("Предмет 2 2 ускорение"), ("item", (2, 2), "ускорение"))
         self.assertEqual(parse_record("Бомба 6 6 Vova 2000 32000")[2]["owner"], "Vova")
         self.assertEqual(parse_record("Баррикада 8 8 Vova 18000")[1], (8, 8))
         self.assertEqual(parse_record("Победители -"), ("winners", []))
@@ -281,27 +281,6 @@ class KeyHandlingTests(unittest.TestCase):
         self.ui.send_queued(500, self.client.send_line)
         self.assertEqual(self.sent, ["иди на север", "активируй щит", "иди на запад"])
 
-    def test_freeze_hotkey_prompts_for_a_target_name(self):
-        handle_key(" ", self.ui, self.client, False, held_item="заморозка")
-        self.assertTrue(self.ui.input_mode)
-        self.assertEqual(self.ui.buffer, "заморозь ")
-        self.assertEqual(self.sent, [])
-        self.type_text("Bot2")
-        handle_key("\n", self.ui, self.client, False)
-        self.assertEqual(self.sent, ["заморозь Bot2"])
-        self.assertFalse(self.ui.input_mode)
-
-    def test_freeze_hotkey_keeps_the_target_until_the_previous_ack(self):
-        handle_key(curses.KEY_UP, self.ui, self.client, False)
-        handle_key(" ", self.ui, self.client, False, held_item="заморозка")
-        self.type_text("Bot2")
-        handle_key("\n", self.ui, self.client, False)
-        self.assertEqual(self.sent, ["иди на север"])
-
-        self.ui.gate.handle_line("Команда выполнена 1")
-        self.ui.send_queued(500, self.client.send_line)
-        self.assertEqual(self.sent, ["иди на север", "заморозь Bot2"])
-
     def test_f1_and_esc(self):
         handle_key(curses.KEY_F1, self.ui, self.client, False)
         self.assertTrue(self.ui.help_open)
@@ -354,8 +333,8 @@ class UiLogicTests(unittest.TestCase):
         rows = leaderboard_rows(s, "Artemiy")
         self.assertEqual([r[1] for r in rows], ["Bot1 (бот)", "Artemiy *", "Vova"])
         self.assertEqual(inventory_text(s, "Artemiy"), "Инвентарь: бомба")
-        self.assertIn("заморозка: 3.5 с", effect_lines(s, "Artemiy", 10000))
-        self.assertIn("щит: активен (1 заряд)", effect_lines(s, "Artemiy", 10000))
+        self.assertEqual(effect_lines(s, "Artemiy", 10000),
+                         ["щит: активен (1 заряд)", "ускорение: 4.0 с", "кулдаун шага: 0.5 с"])
 
     def test_timers_and_event_filter(self):
         s = GameState()

@@ -42,11 +42,6 @@ use_item(ускорение, Now, _, Pos, _, Speed, "ускорься") :-
     length(Path, Length),
     Length >= 4.
 
-% Заморозка: соперник у сокровища рядом с нами или почти победил
-use_item(заморозка, Now, Name, Pos, _, _, Command) :-
-    freeze_target(Now, Name, Pos, Rival),
-    format(string(Command), "заморозь ~w", [Rival]).
-
 % Бомба: соперник рядом, а клетка свободна
 use_item(бомба, _, Name, Pos, _, _, "установи бомбу") :-
     free_cell(Pos),
@@ -57,21 +52,6 @@ use_item(баррикада, _, Name, Pos, _, _, "перекрой проход"
     free_cell(Pos),
     rival_near(Name, Pos, 3),
     corridor(Pos).
-
-% Соперник без щита и заморозки, которого есть смысл заморозить
-freeze_target(Now, Name, Pos, Rival) :-
-    player(Rival, _, RX, RY, Score, _, Frozen, 0, _, _),
-    Rival \== Name,
-    Now >= Frozen,
-    (   Score >= 24
-    ->  true
-    ;   treasure(TX, TY, _),
-        manhattan(RX-RY, TX-TY, RivalDistance),
-        RivalDistance =< 4,
-        manhattan(Pos, TX-TY, OurDistance),
-        OurDistance =< 6
-    ),
-    !.
 
 % Другой игрок не дальше D клеток (по манхэттенскому расстоянию)
 rival_near(Name, Pos, D) :-

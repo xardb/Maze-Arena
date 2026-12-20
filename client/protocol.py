@@ -42,7 +42,7 @@ def parse_record(line):
             # Строка <y> <row>
             return ("row", int(parts[1]), parts[2])
         if kind == "Игрок":
-            # Игрок <name> <role> <x> <y> <score> <item> <frozen> <shield> <speed> <move>
+            # Игрок <name> <role> <x> <y> <score> <item> <reserved> <shield> <speed> <move>
             return ("player", parts[1], {
                 "role": parts[2],
                 "x": int(parts[3]),

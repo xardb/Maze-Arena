@@ -174,9 +174,6 @@ def handle_key(key, ui_state, client, closed, now_ms=0, *, held_item=None):
                     client.send_line(command)
                 except OSError:
                     pass
-            elif command.casefold().startswith("заморозь "):
-                ui_state.queued_item = command
-                ui_state.send_queued(now_ms, client.send_line)
             elif command:
                 gate.try_send(command, client.send_line)
         elif is_backspace:
@@ -188,13 +185,9 @@ def handle_key(key, ui_state, client, closed, now_ms=0, *, held_item=None):
 
     if key in ARROW_COMMANDS:
         request_move(ARROW_COMMANDS[key], ui_state, client, now_ms)
-    elif key == " ":
-        if held_item == "заморозка":
-            ui_state.input_mode = True
-            ui_state.buffer = "заморозь "
-        elif held_item in ITEM_COMMANDS:
-            ui_state.queued_item = ITEM_COMMANDS[held_item]
-            ui_state.send_queued(now_ms, client.send_line)
+    elif key == " " and held_item in ITEM_COMMANDS:
+        ui_state.queued_item = ITEM_COMMANDS[held_item]
+        ui_state.send_queued(now_ms, client.send_line)
     elif is_enter:
         ui_state.input_mode = True
     return False

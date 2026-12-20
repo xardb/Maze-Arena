@@ -1,5 +1,6 @@
 (ns maze-arena.state-test
   (:require [clojure.test :refer [deftest is]]
+            [maze-arena.items :as items]
             [maze-arena.state :as state]))
 
 (deftest mixed-lobbies-allow-four-participants
@@ -165,6 +166,7 @@
 
 (deftest items-spawn-on-the-round-clock-and-stop-at-three
   (let [world (state/new-state)]
+    (is (= #{:bomb :barricade :shield :speed} (set items/types)))
     (state/register! world "Alice" :player)
     (state/register! world "Bot" :bot)
     (state/advance-phase! world 0)
@@ -175,7 +177,7 @@
     (state/advance-phase! world 25000)
     (is (= 1 (count (:items @world))))
     (let [[[x y :as cell] item] (first (:items @world))]
-      (is (#{:bomb :barricade :freeze :shield :speed} item))
+      (is (#{:bomb :barricade :shield :speed} item))
       (is (= \. (get-in (:maze @world) [y x])))
       (is (not (contains? (:treasures @world) cell)))
       (is (not-any? #(= cell (:position %)) (vals (:players @world)))))
@@ -219,33 +221,18 @@
     (is (= #{[6 0]} (set (keys (:items @world)))))
     (is (= 20100 (:next-item-at @world)))))
 
-(deftest shield-absorbs-freeze-and-speed-does-not-reset-cooldown
+(deftest speed-does-not-reset-cooldown
   (let [world (ref (assoc @(state/new-state)
                           :phase :playing :maze ["....."]
-                          :players {"alice" {:name "Alice" :role :player :position [0 0] :item :freeze}
-                                    "bot" {:name "Bot" :role :bot :position [4 0] :item :shield
+                          :players {"bot" {:name "Bot" :role :bot :position [4 0] :item :speed
                                            :move-at 3500}}))]
-    (is (= :invalid-target (state/use-item! world "Alice" :freeze "ALICE" 100)))
-    (is (= :no-item (state/use-item! world "Alice" :bomb nil 100)))
-    (is (= :freeze (get-in @world [:players "alice" :item])))
-    (is (= {:events [[:activated-shield "Bot"]]} (state/use-item! world "Bot" :shield nil 100)))
-    (is (= {:events [[:shield-blocked "Bot"]]} (state/use-item! world "Alice" :freeze "BOT" 100)))
-    (is (nil? (get-in @world [:players "alice" :item])))
-    (is (nil? (get-in @world [:players "bot" :frozen-until])))
-    (is (nil? (get-in @world [:players "bot" :shield?])))
-    (dosync
-      (alter world assoc-in [:players "alice" :item] :freeze)
-      (alter world assoc-in [:players "bot" :item] :speed))
-    (is (= {:events [[:froze-player "Alice" "Bot"]]} (state/use-item! world "Alice" :freeze "Bot" 200)))
-    (is (= {:events [[:sped-up "Bot"]]} (state/use-item! world "Bot" :speed nil 200)))
-    (dosync
-      (alter world assoc-in [:players "alice" :item] :freeze)
-      (alter world assoc-in [:players "bot" :item] :speed))
-    (is (= :effect-active (state/use-item! world "Alice" :freeze "Bot" 300)))
-    (is (= :effect-active (state/use-item! world "Bot" :speed nil 300)))
+    (is (= :no-item (state/use-item! world "Bot" :bomb 100)))
+    (is (= {:events [[:sped-up "Bot"]]} (state/use-item! world "Bot" :speed 200)))
+    (is (nil? (get-in @world [:players "bot" :item])))
+    (dosync (alter world assoc-in [:players "bot" :item] :speed))
+    (is (= :effect-active (state/use-item! world "Bot" :speed 300)))
     (is (= :speed (get-in @world [:players "bot" :item])))
-    (is (= :frozen (state/move! world "Bot" :west 3199)))
-    (is (= :cooldown (state/move! world "Bot" :west 3200)))
+    (is (= :cooldown (state/move! world "Bot" :west 3499)))
     (is (= :ok (state/move! world "Bot" :west 3500)))
     (is (= 3700 (get-in @world [:players "bot" :move-at])))
     (is (= :cooldown (state/move! world "Bot" :west 3699)))
@@ -258,10 +245,10 @@
                           :phase :playing :maze ["....."] :treasures {[1 0] 3}
                           :players {"alice" {:name "Alice" :role :player :position [1 0] :item :bomb :score 8}
                                     "bot" {:name "Bot" :role :bot :position [2 0] :shield? true :score 9}}))]
-    (is (= :invalid-cell (state/use-item! world "Alice" :bomb nil 100)))
+    (is (= :invalid-cell (state/use-item! world "Alice" :bomb 100)))
     (is (= :bomb (get-in @world [:players "alice" :item])))
     (dosync (alter world assoc :treasures {}))
-    (is (= {:events [[:placed-bomb "Alice" [1 0]]]} (state/use-item! world "Alice" :bomb nil 100)))
+    (is (= {:events [[:placed-bomb "Alice" [1 0]]]} (state/use-item! world "Alice" :bomb 100)))
     (is (= {:owner "Alice" :arm 2100 :expires 30100} (get-in @world [:bombs [1 0]])))
     (is (= :ok (state/move! world "Alice" :west 100)))
     (is (= :ok (state/move! world "Bot" :west 2099)))
@@ -282,7 +269,7 @@
                           :bombs {[3 0] {:owner "Bot" :arm 1 :expires 50000}
                                   [4 0] {:owner "Alice" :arm 1 :expires 50000}}))]
     (is (= {:events [[:placed-barricade "Alice" [1 0]]]}
-           (state/use-item! world "Alice" :barricade nil 100)))
+           (state/use-item! world "Alice" :barricade 100)))
     (is (= :ok (state/move! world "Alice" :west 100)))
     (is (= :blocked (state/move! world "Bot" :west 10099)))
     (state/advance-phase! world 10100)
@@ -291,7 +278,7 @@
     (dosync (alter world assoc-in [:players "alice" :item] :barricade)
             (alter world assoc :treasures {}))
     (is (= {:events [[:placed-barricade "Alice" [0 0]]]}
-           (state/use-item! world "Alice" :barricade nil 10100)))
+           (state/use-item! world "Alice" :barricade 10100)))
     (state/unregister! world "ALICE")
     (is (empty? (:barricades @world)))
     (is (= #{[3 0]} (set (keys (:bombs @world)))))))
@@ -300,7 +287,7 @@
   (let [world (ref (assoc @(state/new-state)
                           :phase :playing :round 1 :deadline 100 :next-item-at 100
                           :players {"alice" {:name "Alice" :role :player :position [1 1] :score 8
-                                             :shield? true :speed-until 100 :item :freeze}
+                                             :shield? true :speed-until 100 :item :barricade}
                                     "bot" {:name "Bot" :role :bot :position [2 1] :score 3}}
                           :items {[3 1] :speed}
                           :bombs {[4 1] {:owner "Bot" :arm 1 :expires 100}}
