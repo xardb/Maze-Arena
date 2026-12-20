@@ -31,6 +31,29 @@
                           (range))]
     (vec (sort-by (juxt #(get preferred % (count preferred)) identity) cells))))
 
+(deftest server-prints-game-events-without-movement
+  (let [sessions (atom {})
+        waiting @(state/new-state)
+        joined (assoc waiting :revision 1
+                      :players {"alice" {:name "Alice" :role :player :position [5 3]}})
+        playing (assoc joined :revision 2 :round 1 :phase :playing :treasures {[6 3] 5})
+        moved (-> playing
+                  (assoc :revision 3 :treasures {} :items {[7 9] :shield})
+                  (assoc-in [:players "alice" :position] [6 3]))
+        finished (assoc moved :revision 4 :phase :results :winners ["Alice"])
+        log (with-out-str
+              (#'network/publish! sessions {:before waiting :after joined} 10)
+              (#'network/publish! sessions {:before joined :after playing} 15120)
+              (#'network/publish! sessions {:before playing :after moved} 25120)
+              (#'network/publish! sessions {:before moved :after finished} 30000)
+              (#'network/publish! sessions {:before finished :after finished} 30050))]
+    (is (= ["[10 мс] Событие Игрок Alice подключился"
+            "[15120 мс] Событие Раунд 1 начался"
+            "[25120 мс] Событие Игрок Alice подобрал сокровище 5"
+            "[25120 мс] Событие Появился предмет щит в 7 9"
+            "[30000 мс] Событие Раунд 1 завершён"]
+           (str/split-lines log)))))
+
 (deftest clients-receive-complete-blocks-in-revision-order
   (with-redefs [clojure.core/shuffle game-flow-shuffle
                 clojure.core/rand-nth last]
