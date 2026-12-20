@@ -2,6 +2,49 @@
   (:require [clojure.test :refer [deftest is]]
             [maze-arena.state :as state]))
 
+(deftest mixed-lobbies-allow-four-participants
+  (doseq [[humans bots] [[1 3] [2 2] [3 1]]]
+    (let [world (state/new-state)]
+      (dotimes [index humans]
+        (is (= :ok (state/register! world (str "Alice" index) :player))))
+      (dotimes [index bots]
+        (is (= :ok (state/register! world (str "Bot" index) :bot))))
+      (is (= :name-taken (state/register! world "bot0" :player)))
+      (is (= :full (state/register! world "ExtraBot" :bot)))
+      (is (= :full (state/register! world "ExtraPlayer" :player)))
+      (is (= {:player humans :bot bots} (frequencies (map :role (vals (:players @world))))))
+      (state/advance-phase! world 0)
+      (state/advance-phase! world 15000)
+      (is (= :playing (:phase @world)))
+      (is (= 4 (count (set (map :position (vals (:players @world))))))))))
+
+(deftest last-slot-is-reserved-for-the-missing-role
+  (doseq [[role missing-role] [[:bot :player] [:player :bot]]]
+    (let [world (state/new-state)]
+      (dotimes [index 3]
+        (is (= :ok (state/register! world (str "Joined" index) role))))
+      (is (= :full (state/register! world "Extra" role)))
+      (state/advance-phase! world 0)
+      (is (= :waiting (:phase @world)))
+      (is (= :ok (state/register! world "Missing" missing-role)))
+      (state/advance-phase! world 0)
+      (is (= :preparing (:phase @world))))))
+
+(deftest round-continues-until-the-last-bot-leaves
+  (let [world (state/new-state)]
+    (state/register! world "Alice" :player)
+    (state/register! world "Bot1" :bot)
+    (is (= :ok (state/register! world "Bot2" :bot)))
+    (state/advance-phase! world 0)
+    (state/advance-phase! world 15000)
+    (state/unregister! world "Bot1")
+    (state/advance-phase! world 15001)
+    (is (= :playing (:phase @world)))
+    (state/unregister! world "Bot2")
+    (state/advance-phase! world 15002)
+    (is (= :waiting (:phase @world)))
+    (is (empty? (:winners @world)))))
+
 (deftest movement-cooldown-is-per-player-and-starts-only-after-a-step
   (let [world (state/new-state)]
     (dosync

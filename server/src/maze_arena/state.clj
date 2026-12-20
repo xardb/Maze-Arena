@@ -123,6 +123,8 @@
 (defn- name-key [name]
   (.toLowerCase ^String name Locale/ROOT))
 
+(def ^:private max-participants 4)
+
 (defn register! [world name role]
   (let [key (name-key name)
         candidates (shuffle (maze/passable-cells (:maze @world)))]
@@ -132,8 +134,9 @@
         (cond
           (= :playing (:phase @world)) :round-active
           (contains? players key) :name-taken
-          (and (= role :bot) (>= role-count 1)) :bot-exists
-          (and (= role :player) (>= role-count 3)) :full
+          ;; Leave a slot for the missing role when the lobby has only one role.
+          (or (>= (count players) max-participants)
+              (>= role-count (dec max-participants))) :full
           :else
           (let [occupied (into #{} (map :position) (vals players))
                 position (first (remove occupied candidates))]
