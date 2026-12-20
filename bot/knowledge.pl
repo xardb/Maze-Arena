@@ -8,7 +8,8 @@
     map_row/2,
     barricade/4,
     treasure/3,
-    player/10
+    player/10,
+    round/3 % Новый экспорт 
 ]).
 
 % Динамические факты игрового состояния

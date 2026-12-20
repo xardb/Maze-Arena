@@ -1,7 +1,9 @@
 
 :- module(state_sync, [
     process_message/2,
-    reset_sync/0
+    reset_sync/0,
+    synced/0,
+    block_open/0 % 
 ]).
 
 :- use_module(knowledge).
@@ -19,6 +21,17 @@ reset_sync :-
     retractall(pending_block(_, _, _, _)),
     retractall(current_revision(_)),
     retractall(waiting_full).
+
+% Есть применённое состояние, не ждём полный снимок
+synced :-
+    current_revision(_),
+    \+ waiting_full.
+
+
+% Процесс сборки блока ещё не закончился
+block_open :-
+    pending_block(_, _, _, _),
+    !.
 
 
 % Начало полного состояния

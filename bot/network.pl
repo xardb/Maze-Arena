@@ -6,6 +6,7 @@
 :- use_module(knowledge).
 :- use_module(parser).
 :- use_module(state_sync).
+:- use_module(behavior).
 
 % Подключение, регистрация и проверка начального состояния
 connect_bot(Host, Port, Name) :-
@@ -35,8 +36,16 @@ close_streams(In, Out) :-
     catch(close(In), _, true),
     catch(close(Out), _, true).
 
+% Подключились ли мы успешно (ответ "Подключён" получен).
+:- dynamic joined/0.
+
+% Не отправлять команды до этого момента (get_time, секунды).
+:- dynamic idle_until/1.
+
 run_session(In, Out, Name) :-
     reset_sync,
+    retractall(joined),
+    retractall(idle_until(_)),
     set_my_name(Name),
     format(string(Join), 'подключись как бот ~w', [Name]),
     send_line(Out, Join),
@@ -46,40 +55,96 @@ send_line(Out, Text) :-
     format(Out, '~s~n', [Text]),
     flush_output(Out).
 
-% Читать и обрабатывать строки сервера
+% Главный цикл: если есть строка от сервера, разобрать её,
+% если нет в течение 0.1 с, подумать о следующем шаге.
 session_loop(In, Out) :-
-    read_line_to_string(In, Line),
-    (   Line == end_of_file
-    ->  throw(error(server_disconnected, session_loop/2))
-    ;   format('~s~n', [Line]),
-        (   parse_message(Line, Message)
-        ->  handle(Message, In, Out)
-        ;   format('Неизвестная строка: ~s~n', [Line]),
-            session_loop(In, Out)
+    (   wait_for_input([In], [_|_], 0.1)
+    ->  read_line_to_string(In, Line),
+        (   Line == end_of_file
+        ->  throw(error(server_disconnected, session_loop/2))
+        ;   format('~s~n', [Line]),
+            (   parse_message(Line, Message)
+            ->  handle(Message, In, Out)
+            ;   format('Неизвестная строка: ~s~n', [Line]),
+                session_loop(In, Out)
+            )
         )
+    ;   act(Out),
+        session_loop(In, Out)
     ).
 
+% Обработать сообщение и продолжить цикл (кроме выхода).
 handle(goodbye, _, _) :- !.
-handle(error(Code, Text), _, _) :-
+handle(joined(_), In, Out) :-
     !,
-    format('Ошибка сервера: ~s ~s~n', [Code, Text]).
+    assertz(joined),
+    continue(In, Out).
+handle(command_ok(_), In, Out) :-
+    !,
+    retractall(idle_until(_)),
+    continue(In, Out).
+handle(error(Code, Text), In, Out) :-
+    !,
+    format('Ошибка сервера: ~s ~s~n', [Code, Text]),
+    (   joined
+    ->  hold(0.3),
+        continue(In, Out)
+    ;   true
+    ).
+handle(server_time(Ms), In, Out) :-
+    !,
+    note_server_time(Ms),
+    continue(In, Out).
 handle(help_start, In, Out) :-
     !,
     skip_help(In),
-    session_loop(In, Out).
+    continue(In, Out).
 handle(Message, In, Out) :-
     process_message(Message, Result),
+    note_result(Result),
     react(Result, Out),
+    continue(In, Out).
+
+continue(In, Out) :-
+    act(Out),
     session_loop(In, Out).
 
-% Пока бот не играет: получил состояние и вышел
-react(block(full, _, _, applied), Out) :-
+% Запомнить серверное время из завершённого блока.
+note_result(block(_, _, Time, _)) :-
     !,
-    send_line(Out, "выйди из игры").
+    note_server_time(Time).
+note_result(_).
+
+% Пропущена ревизия: один раз запросить полное состояние.
 react(block(delta, _, _, resync_needed), Out) :-
     !,
     send_line(Out, "покажи карту").
 react(_, _).
+
+% Если можно, отправить одну игровую команду.
+act(Out) :-
+    (   can_send,
+        synced,
+        \+ block_open,
+        server_now(Now),
+        next_command(Now, Command)
+    ->  send_line(Out, Command),
+        hold(2.0)
+    ;   true
+    ).
+
+can_send :-
+    get_time(Now),
+    (   idle_until(Until)
+    ->  Now >= Until
+    ;   true
+    ).
+
+hold(Seconds) :-
+    get_time(Now),
+    Until is Now + Seconds,
+    retractall(idle_until(_)),
+    assertz(idle_until(Until)).
 
 skip_help(In) :-
     read_line_to_string(In, Line),
