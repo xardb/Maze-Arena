@@ -230,11 +230,7 @@ class KeyHandlingTests(unittest.TestCase):
         self.assertEqual(self.ui.queued_move, "иди на запад", "храним только последний шаг")
 
         # кулдаун прошёл — отправляем один отложенный шаг
-        if (self.ui.queued_move and not self.ui.gate.is_pending
-                and 2000 >= self.ui.gate.move_ready_at):
-            cmd = self.ui.queued_move
-            self.ui.queued_move = None
-            self.ui.gate.try_send(cmd, self.client.send_line)
+        self.ui.send_queued(2000, self.client.send_line)
         self.assertEqual(self.sent, ["иди на запад"])
         self.assertIsNone(self.ui.queued_move)
 
@@ -255,6 +251,49 @@ class KeyHandlingTests(unittest.TestCase):
         handle_key(curses.KEY_RIGHT, self.ui, self.client, False, now_ms=1200)
         self.assertEqual(self.sent, ["иди на восток"])
         self.assertIsNone(self.ui.queued_move)
+
+    def test_item_hotkeys_send_the_existing_commands(self):
+        commands = {"1": "установи бомбу", "2": "перекрой проход",
+                    "4": "активируй щит", "5": "ускорься"}
+        for key in commands:
+            handle_key(key, self.ui, self.client, False)
+            self.ui.gate.handle_line("Команда выполнена 1")
+        self.assertEqual(self.sent, list(commands.values()))
+
+    def test_item_hotkey_waits_for_ack_and_precedes_the_next_step(self):
+        handle_key(curses.KEY_UP, self.ui, self.client, False)
+        handle_key(curses.KEY_LEFT, self.ui, self.client, False)
+        handle_key("4", self.ui, self.client, False)
+        self.assertEqual(self.sent, ["иди на север"])
+
+        self.ui.gate.handle_line("Команда выполнена 1")
+        self.ui.send_queued(500, self.client.send_line)
+        self.assertEqual(self.sent, ["иди на север", "активируй щит"])
+
+        self.ui.gate.handle_line("Команда выполнена 2")
+        self.ui.send_queued(500, self.client.send_line)
+        self.assertEqual(self.sent, ["иди на север", "активируй щит", "иди на запад"])
+
+    def test_freeze_hotkey_prompts_for_a_target_name(self):
+        handle_key("3", self.ui, self.client, False)
+        self.assertTrue(self.ui.input_mode)
+        self.assertEqual(self.ui.buffer, "заморозь ")
+        self.assertEqual(self.sent, [])
+        self.type_text("Bot2")
+        handle_key("\n", self.ui, self.client, False)
+        self.assertEqual(self.sent, ["заморозь Bot2"])
+        self.assertFalse(self.ui.input_mode)
+
+    def test_freeze_hotkey_keeps_the_target_until_the_previous_ack(self):
+        handle_key(curses.KEY_UP, self.ui, self.client, False)
+        handle_key("3", self.ui, self.client, False)
+        self.type_text("Bot2")
+        handle_key("\n", self.ui, self.client, False)
+        self.assertEqual(self.sent, ["иди на север"])
+
+        self.ui.gate.handle_line("Команда выполнена 1")
+        self.ui.send_queued(500, self.client.send_line)
+        self.assertEqual(self.sent, ["иди на север", "заморозь Bot2"])
 
     def test_f1_and_esc(self):
         handle_key(curses.KEY_F1, self.ui, self.client, False)
