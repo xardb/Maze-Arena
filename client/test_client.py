@@ -284,6 +284,17 @@ class KeyHandlingTests(unittest.TestCase):
         self.assertEqual(self.sent, ["заморозь Bot2"])
         self.assertFalse(self.ui.input_mode)
 
+    def test_freeze_hotkey_keeps_the_target_until_the_previous_ack(self):
+        handle_key(curses.KEY_UP, self.ui, self.client, False)
+        handle_key("3", self.ui, self.client, False)
+        self.type_text("Bot2")
+        handle_key("\n", self.ui, self.client, False)
+        self.assertEqual(self.sent, ["иди на север"])
+
+        self.ui.gate.handle_line("Команда выполнена 1")
+        self.ui.send_queued(500, self.client.send_line)
+        self.assertEqual(self.sent, ["иди на север", "заморозь Bot2"])
+
     def test_f1_and_esc(self):
         handle_key(curses.KEY_F1, self.ui, self.client, False)
         self.assertTrue(self.ui.help_open)

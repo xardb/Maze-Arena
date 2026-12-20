@@ -174,6 +174,9 @@ def handle_key(key, ui_state, client, closed, now_ms=0):
                     client.send_line(command)
                 except OSError:
                     pass
+            elif command.casefold().startswith("заморозь "):
+                ui_state.queued_item = command
+                ui_state.send_queued(now_ms, client.send_line)
             elif command:
                 gate.try_send(command, client.send_line)
         elif is_backspace:
