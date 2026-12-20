@@ -12,18 +12,28 @@ my_position(X-Y) :-
 % Лучшее сокровище выбирается как наибольшая ценность на один шаг пути
 % Недостижимые сокровища и те, до которых соперник ближе, пропускаются
 best_treasure(Me, Target, Path) :-
+    (   best_candidate(filtered, Me, Target, Path)
+    ->  true
+    ;   best_candidate(any, Me, Target, Path)
+    ).
+
+best_candidate(Mode, Me, Target, Path) :-
     findall(Score-(Goal-GoalPath),
-            candidate(Me, Goal, GoalPath, Score),
+            candidate(Mode, Me, Goal, GoalPath, Score),
             Candidates),
     max_member(_-(Target-Path), Candidates).
 
 % Подходящее сокровище с его оценкой
-candidate(Me, X-Y, Path, Score) :-
+candidate(Mode, Me, X-Y, Path, Score) :-
     treasure(X, Y, Value),
     find_path(Me, X-Y, Path),
     length(Path, Length),
-    \+ rival_closer(X-Y, Length),
+    allowed(Mode, X-Y, Length),
     Score is Value / max(Length, 1).
+
+allowed(any, _, _).
+allowed(filtered, Goal, Length) :-
+    \+ rival_closer(Goal, Length).
 
 % Другой игрок находится ближе
 rival_closer(Goal, OurLength) :-
