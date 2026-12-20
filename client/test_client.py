@@ -249,6 +249,13 @@ class KeyHandlingTests(unittest.TestCase):
         self.assertEqual(self.ui.key_wait_ms(1180), 20)
         self.assertEqual(self.ui.key_wait_ms(1200), 0)
 
+    def test_arrow_at_cooldown_deadline_replaces_the_queued_arrow(self):
+        self.ui.gate.move_ready_at = 1200
+        handle_key(curses.KEY_UP, self.ui, self.client, False, now_ms=1199)
+        handle_key(curses.KEY_RIGHT, self.ui, self.client, False, now_ms=1200)
+        self.assertEqual(self.sent, ["иди на восток"])
+        self.assertIsNone(self.ui.queued_move)
+
     def test_f1_and_esc(self):
         handle_key(curses.KEY_F1, self.ui, self.client, False)
         self.assertTrue(self.ui.help_open)

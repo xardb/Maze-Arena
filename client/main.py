@@ -106,6 +106,7 @@ def request_move(command, ui_state, client, now_ms):
     """Отправить шаг сразу или отложить ровно один шаг до конца кулдауна."""
     gate = ui_state.gate
     if not gate.is_pending and now_ms >= gate.move_ready_at:
+        ui_state.queued_move = None
         gate.try_send(command, client.send_line)
     else:
         ui_state.queued_move = command
