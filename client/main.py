@@ -17,7 +17,7 @@ locale.setlocale(locale.LC_ALL, "")  # чтобы curses корректно чи
 from network import TcpClient
 from state import StateHandler
 from controls import (ARROW_COMMANDS, COOLDOWN_MARGIN_MS, CommandGate,
-                      MAX_INPUT_LEN, QUERY_COMMANDS)
+                      ITEM_COMMANDS, MAX_INPUT_LEN, QUERY_COMMANDS)
 import ui
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
@@ -104,7 +104,18 @@ def request_move(command, ui_state, client, now_ms):
         ui_state.queued_move = command
 
 
-def handle_key(key, ui_state, client, closed, now_ms=0):
+def request_item(item, ui_state, client):
+    """Использовать предмет из инвентаря (кулдаун шага на предметы не влияет)."""
+    command = ITEM_COMMANDS.get(item)
+    gate = ui_state.gate
+    if command is not None:
+        gate.try_send(command, client.send_line)
+    elif not gate.is_pending:
+        gate.status_text = "В инвентаре нет предмета"
+        gate.status_kind = "info"
+
+
+def handle_key(key, ui_state, client, closed, now_ms=0, item=None):
     """Обработать нажатие клавиши (int от get_wch или str). True — выход."""
     gate = ui_state.gate
 
@@ -113,10 +124,11 @@ def handle_key(key, ui_state, client, closed, now_ms=0):
     if closed:
         return False
 
-    # get_wch возвращает спецклавиши как int, а Enter/Esc/Backspace как str
+    # get_wch возвращает спецклавиши как int, а Enter/Esc/Backspace/пробел как str
     is_enter = key in (curses.KEY_ENTER, 10, 13, "\n", "\r")
     is_esc = key in (27, "\x1b")
     is_backspace = key in (curses.KEY_BACKSPACE, 127, 8, "\x7f", "\x08")
+    is_space = key in (" ", 32)
 
     if key == curses.KEY_F1:
         # запрос справки — не игровая команда, шлём без CommandGate
@@ -137,6 +149,9 @@ def handle_key(key, ui_state, client, closed, now_ms=0):
         elif is_enter:
             ui_state.help_open = False
             ui_state.input_mode = True
+        elif is_space:
+            ui_state.help_open = False
+            request_item(item, ui_state, client)
         return False
 
     if ui_state.input_mode:
@@ -163,6 +178,8 @@ def handle_key(key, ui_state, client, closed, now_ms=0):
 
     if key in ARROW_COMMANDS:
         request_move(ARROW_COMMANDS[key], ui_state, client, now_ms)
+    elif is_space:
+        request_item(item, ui_state, client)
     elif is_enter:
         ui_state.input_mode = True
     return False
@@ -238,7 +255,9 @@ def main(screen, client, name, address):
             key = screen.get_wch()
         except curses.error:
             key = None  # таймаут ожидания — просто следующий кадр
-        if key is not None and handle_key(key, ui_state, client, closed, now_ms):
+        if key is not None and handle_key(
+                key, ui_state, client, closed, now_ms,
+                item=own.get("item") if own else None):
             break
 
     # вежливый выход, если соединение ещё живо

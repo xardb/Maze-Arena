@@ -55,7 +55,7 @@ class ProtocolTests(unittest.TestCase):
         kind, name, data = parse_record("Игрок Vova игрок 5 7 12 бомба 0 1 0 500")
         self.assertEqual((kind, name, data["score"], data["shield"]), ("player", "Vova", 12, 1))
         self.assertEqual(parse_record("Сокровище 3 4 5"), ("treasure", (3, 4), 5))
-        self.assertEqual(parse_record("Предмет 2 2 заморозка"), ("item", (2, 2), "заморозка"))
+        self.assertEqual(parse_record("Предмет 2 2 щит"), ("item", (2, 2), "щит"))
         self.assertEqual(parse_record("Бомба 6 6 Vova 2000 32000")[2]["owner"], "Vova")
         self.assertEqual(parse_record("Баррикада 8 8 Vova 18000")[1], (8, 8))
         self.assertEqual(parse_record("Победители -"), ("winners", []))
@@ -238,6 +238,45 @@ class KeyHandlingTests(unittest.TestCase):
         self.assertEqual(self.sent, ["иди на запад"])
         self.assertIsNone(self.ui.queued_move)
 
+    def test_space_uses_inventory_item_without_move_cooldown(self):
+        cases = [
+            ("бомба", "установи бомбу"),
+            ("баррикада", "перекрой проход"),
+            ("щит", "активируй щит"),
+            ("ускорение", "ускорься"),
+        ]
+        for item, command in cases:
+            with self.subTest(item=item):
+                self.setUp()
+                self.ui.gate.move_ready_at = 99999  # предмет не ждёт кулдаун шага
+                handle_key(" ", self.ui, self.client, False, now_ms=1000, item=item)
+                self.assertEqual(self.sent, [command])
+                self.assertTrue(self.ui.gate.is_pending)
+                # повторный пробел до ответа сервера не шлёт вторую команду
+                handle_key(32, self.ui, self.client, False, now_ms=1001, item=item)
+                self.assertEqual(self.sent, [command])
+
+    def test_space_with_empty_or_removed_item_sends_nothing(self):
+        for item in (None, "нет", "заморозка"):
+            with self.subTest(item=item):
+                self.setUp()
+                handle_key(" ", self.ui, self.client, False, item=item)
+                self.assertEqual(self.sent, [])
+                self.assertFalse(self.ui.gate.is_pending)
+                self.assertEqual(self.ui.gate.status_text, "В инвентаре нет предмета")
+
+    def test_space_closes_help_and_uses_item(self):
+        self.ui.help_open = True
+        handle_key(" ", self.ui, self.client, False, item="щит")
+        self.assertFalse(self.ui.help_open)
+        self.assertEqual(self.sent, ["активируй щит"])
+
+    def test_space_in_input_mode_appends_to_buffer(self):
+        self.ui.input_mode = True
+        handle_key(" ", self.ui, self.client, False, item="бомба")
+        self.assertEqual(self.ui.buffer, " ")
+        self.assertEqual(self.sent, [])
+
     def test_f1_and_esc(self):
         handle_key(curses.KEY_F1, self.ui, self.client, False)
         self.assertTrue(self.ui.help_open)
@@ -255,7 +294,7 @@ class UiLogicTests(unittest.TestCase):
             self.state.players[name] = {
                 "role": "бот" if name == "Bot1" else "игрок",
                 "x": x, "y": 0, "score": 5 if name == "Vova" else 1,
-                "item": "нет", "frozen": 0, "shield": 0, "speed": 0, "move": 0,
+                "item": "нет", "shield": 0, "speed": 0, "move": 0,
             }
 
     def test_cell_symbols(self):
@@ -290,8 +329,10 @@ class UiLogicTests(unittest.TestCase):
         rows = leaderboard_rows(s, "Artemiy")
         self.assertEqual([r[1] for r in rows], ["Bot1 (бот)", "Artemiy *", "Vova"])
         self.assertEqual(inventory_text(s, "Artemiy"), "Инвентарь: бомба")
-        self.assertIn("заморозка: 3.5 с", effect_lines(s, "Artemiy", 10000))
-        self.assertIn("щит: активен (1 заряд)", effect_lines(s, "Artemiy", 10000))
+        self.assertEqual(inventory_text(s, "Vova"), "Инвентарь: пусто")
+        effects = effect_lines(s, "Artemiy", 10000)
+        self.assertIn("щит: активен (1 заряд)", effects)
+        self.assertIn("ускорение: 4.0 с", effects)
 
     def test_timers_and_event_filter(self):
         s = GameState()

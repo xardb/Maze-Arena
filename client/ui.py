@@ -63,9 +63,8 @@ COLOR_PAIR_IDS = {
     "pending": 12,
     "treasure3": 13,
     "treasure5": 14,
-    "freeze": 15,
-    "shield": 16,
-    "speed": 17,
+    "shield": 15,
+    "speed": 16,
 }
 
 COLOR_DEFINITIONS = {
@@ -83,7 +82,6 @@ COLOR_DEFINITIONS = {
     "bot": curses.COLOR_RED,
     "ok": curses.COLOR_GREEN,
     "pending": curses.COLOR_YELLOW,
-    "freeze": curses.COLOR_CYAN,
     "shield": curses.COLOR_BLUE,
     "speed": curses.COLOR_GREEN,
 }
@@ -100,7 +98,6 @@ PLAYER_COLORS = ["player1", "player2", "player3", "player4"]
 ITEM_STYLES = {
     "бомба": ("o ", "bomb", True),
     "баррикада": ("XX", "barricade", True),
-    "заморозка": ("* ", "freeze", True),
     "щит": ("[]", "shield", True),
     "ускорение": (">>", "speed", True),
 }
@@ -235,8 +232,6 @@ def effect_lines(game_state, own_name, now_ms):
     if own is None:
         return []
     effects = []
-    if own["frozen"] > now_ms:
-        effects.append(f"заморозка: {(own['frozen'] - now_ms) / 1000:.1f} с")
     if own["shield"]:
         effects.append("щит: активен (1 заряд)")
     if own["speed"] > now_ms:

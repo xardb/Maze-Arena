@@ -43,13 +43,14 @@ def parse_record(line):
             return ("row", int(parts[1]), parts[2])
         if kind == "Игрок":
             # Игрок <name> <role> <x> <y> <score> <item> <frozen> <shield> <speed> <move>
+            # parts[7] (frozen) пропускаем, сохраняя позиции остальных полей протокола
+            int(parts[7])
             return ("player", parts[1], {
                 "role": parts[2],
                 "x": int(parts[3]),
                 "y": int(parts[4]),
                 "score": int(parts[5]),
                 "item": parts[6],
-                "frozen": int(parts[7]),
                 "shield": int(parts[8]),
                 "speed": int(parts[9]),
                 "move": int(parts[10]),
