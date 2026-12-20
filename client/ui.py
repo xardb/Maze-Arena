@@ -63,8 +63,8 @@ COLOR_PAIR_IDS = {
     "pending": 12,
     "treasure3": 13,
     "treasure5": 14,
-    "shield": 15,
-    "speed": 16,
+    "shield": 16,
+    "speed": 17,
 }
 
 COLOR_DEFINITIONS = {
@@ -304,7 +304,7 @@ def draw_box(screen, top, left, box_width, box_height, title):
 def draw_help_overlay(screen, help_lines):
     """Окно справки поверх игрового поля."""
     height, width = screen.getmaxyx()
-    box_width = min(78, width - 6)
+    box_width = min(94, width - 6)
     wrapped = []
     for line in help_lines:
         if line.strip():

@@ -1,5 +1,6 @@
 (ns maze-arena.network
   (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [maze-arena.protocol :as protocol]
             [maze-arena.state :as state])
   (:import [java.io BufferedInputStream BufferedWriter IOException]
@@ -46,12 +47,16 @@
 
 (defn- publish! [sessions {:keys [before after result]} now-ms]
   (when (not= (:revision before) (:revision after))
-    (if (not= (:round before) (:round after))
-      (let [snapshot (protocol/snapshot after now-ms)]
-        (broadcast! sessions (conj (pop snapshot)
-                                   (str "Событие Раунд " (:round after) " начался")
-                                   "Конец состояния")))
-      (broadcast! sessions (protocol/update-block before after now-ms (:events result))))))
+    (let [message (if (not= (:round before) (:round after))
+                    (conj (pop (protocol/snapshot after now-ms))
+                          (str "Событие Раунд " (:round after) " начался")
+                          "Конец состояния")
+                    (protocol/update-block before after now-ms (:events result)))]
+      (broadcast! sessions message)
+      (doseq [line message
+              :when (and (str/starts-with? line "Событие ")
+                         (not (str/includes? line " переместился в ")))]
+        (println (str "[" now-ms " мс] " line))))))
 
 (defn- advance-phase! [{:keys [world sessions]} now-ms]
   (publish! sessions (change-world! world #(state/advance-phase! world now-ms)) now-ms))
@@ -91,7 +96,7 @@
             (publish! sessions change now-ms)))))))
 
 (defn- command! [{:keys [lock world sessions clock] :as game} session name
-                 {:keys [type direction item target]}]
+                 {:keys [type direction item]}]
   (locking lock
     (let [now-ms (clock)]
       (advance-phase! game now-ms)
@@ -104,7 +109,7 @@
         (:move :use-item)
         (let [action (case type
                        :move #(state/move-with-events! world name direction now-ms)
-                       :use-item #(state/use-item! world name item target now-ms))
+                       :use-item #(state/use-item! world name item now-ms))
               {:keys [result after] :as change} (change-world! world action)]
           (if (map? result)
             (do (publish! sessions change now-ms)

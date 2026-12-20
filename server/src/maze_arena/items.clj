@@ -1,12 +1,12 @@
 (ns maze-arena.items)
 
-(def types [:bomb :barricade :freeze :shield :speed])
+(def types [:bomb :barricade :shield :speed])
 
 (defn active? [deadline now-ms]
   (< now-ms (or deadline 0)))
 
 (defn clear-loadout [player]
-  (dissoc player :item :frozen-until :shield? :speed-until))
+  (dissoc player :item :shield? :speed-until))
 
 (defn- keep-objects [objects keep?]
   (into {} (filter (comp keep? val)) objects))
@@ -18,9 +18,9 @@
         (update :barricades keep-objects active-object?)
         (update :players update-vals
                 (fn [player]
-                  (cond-> player
-                    (not (active? (:frozen-until player) now-ms)) (dissoc :frozen-until)
-                    (not (active? (:speed-until player) now-ms)) (dissoc :speed-until)))))))
+                  (if (active? (:speed-until player) now-ms)
+                    player
+                    (dissoc player :speed-until)))))))
 
 (defn remove-owned [state name]
   (let [another-owner? #(not= name (:owner %))]
@@ -42,22 +42,10 @@
                                   {:owner name :expires (+ now-ms 10000)})
                   :events [[:placed-barricade name position]]})))
 
-(defn- freeze-player [state key target-key now-ms]
-  (let [player (get-in state [:players key])
-        target (get-in state [:players target-key])]
-    (cond
-      (or (nil? target) (= key target-key)) :invalid-target
-      (active? (:frozen-until target) now-ms) :effect-active
-      (:shield? target) {:state (update-in state [:players target-key] dissoc :shield?)
-                         :events [[:shield-blocked (:name target)]]}
-      :else {:state (assoc-in state [:players target-key :frozen-until] (+ now-ms 3000))
-             :events [[:froze-player (:name player) (:name target)]]})))
-
-(defn use-item [state key item target-key now-ms]
+(defn use-item [state key item now-ms]
   (let [{:keys [name shield? speed-until] :as player} (get-in state [:players key])
         result (case item
                  (:bomb :barricade) (place state player item now-ms)
-                 :freeze (freeze-player state key target-key now-ms)
                  :shield (if shield?
                            :effect-active
                            {:state (assoc-in state [:players key :shield?] true)

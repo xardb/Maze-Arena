@@ -44,7 +44,7 @@
                 into (map (fn [cell] [cell (rand-nth [1 3 5])]) new-cells)))
       state)))
 
-(def ^:private item-interval 30000)
+(def ^:private item-interval 10000)
 
 (defn- spawn-item [{:keys [items next-item-at] :as state} now-ms]
   (if (expired? next-item-at now-ms)
@@ -123,6 +123,8 @@
 (defn- name-key [name]
   (.toLowerCase ^String name Locale/ROOT))
 
+(def ^:private max-participants 4)
+
 (defn register! [world name role]
   (let [key (name-key name)
         candidates (shuffle (maze/passable-cells (:maze @world)))]
@@ -132,8 +134,9 @@
         (cond
           (= :playing (:phase @world)) :round-active
           (contains? players key) :name-taken
-          (and (= role :bot) (>= role-count 1)) :bot-exists
-          (and (= role :player) (>= role-count 3)) :full
+          ;; Leave a slot for the missing role when the lobby has only one role.
+          (or (>= (count players) max-participants)
+              (>= role-count (dec max-participants))) :full
           :else
           (let [occupied (into #{} (map :position) (vals players))
                 position (first (remove occupied candidates))]
@@ -153,11 +156,10 @@
         (cond
           (nil? player) :not-joined
           (not (playing? state now-ms)) :not-playing
-          (items/active? (:frozen-until player) now-ms) :frozen
           (< now-ms (get player :move-at 0)) :cooldown
           (or (nil? target) (items/active? (get-in state [:barricades target :expires]) now-ms)) :blocked
           :else
-          (let [interval (if (items/active? (:speed-until player) now-ms) 250 500)
+          (let [interval (if (items/active? (:speed-until player) now-ms) 200 400)
                 moved (update-in state [:players key] assoc
                                  :position target :move-at (+ now-ms interval))
                 {entered :state :keys [events]} (items/enter-cell moved key target now-ms)
@@ -170,7 +172,7 @@
                                 (refill-treasures now-ms))
                             entered)]
             (ref-set world
-                     (if (and value (>= score 30))
+                     (if (and value (>= score 60))
                        (finish-round collected [(:name player)] now-ms)
                        collected))
             {:events events}))))))
@@ -179,7 +181,7 @@
   (let [result (move-with-events! world name direction now-ms)]
     (if (map? result) :ok result)))
 
-(defn use-item! [world name item target now-ms]
+(defn use-item! [world name item now-ms]
   (let [key (name-key name)]
     (dosync
       (let [state @world
@@ -188,7 +190,7 @@
           (nil? player) :not-joined
           (not (playing? state now-ms)) :not-playing
           (not= item (:item player)) :no-item
-          :else (let [result (items/use-item state key item (some-> target name-key) now-ms)]
+          :else (let [result (items/use-item state key item now-ms)]
                   (if (map? result)
                     (do (ref-set world (:state result))
                         (select-keys result [:events]))
