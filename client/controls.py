@@ -20,6 +20,9 @@ MAX_INPUT_LEN = 200  # протокол допускает строку до 512
 # запросы без подтверждения «Команда выполнена» (протокол §2)
 QUERY_COMMANDS = {"покажи управление", "покажи карту", "покажи результаты", "выйди из игры"}
 
+# небольшой запас к серверному кулдауну на сетевую задержку
+COOLDOWN_MARGIN_MS = 15
+
 DEFAULT_HINT = "Стрелки — движение | Enter — ввод команды | F1 — справка | F10 — выход"
 
 
@@ -28,6 +31,7 @@ class CommandGate:
 
     def __init__(self):
         self.pending_command = None
+        self.move_ready_at = 0    # серверная отметка, когда разрешён следующий шаг
         self.status_text = ""
         self.status_kind = "info"   # info | ok | error | pending
 

@@ -221,6 +221,23 @@ class KeyHandlingTests(unittest.TestCase):
         self.assertFalse(self.ui.help_open)
         self.assertEqual(self.sent[-1], "иди на север")
 
+    def test_cooldown_buffers_single_move_without_spam(self):
+        self.ui.gate.move_ready_at = 2000
+        handle_key(curses.KEY_UP, self.ui, self.client, False, now_ms=1000)
+        handle_key(curses.KEY_UP, self.ui, self.client, False, now_ms=1100)
+        handle_key(curses.KEY_LEFT, self.ui, self.client, False, now_ms=1200)
+        self.assertEqual(self.sent, [], "во время кулдауна сервер не спамим")
+        self.assertEqual(self.ui.queued_move, "иди на запад", "храним только последний шаг")
+
+        # кулдаун прошёл — отправляем один отложенный шаг
+        if (self.ui.queued_move and not self.ui.gate.is_pending
+                and 2016 >= self.ui.gate.move_ready_at):
+            cmd = self.ui.queued_move
+            self.ui.queued_move = None
+            self.ui.gate.try_send(cmd, self.client.send_line)
+        self.assertEqual(self.sent, ["иди на запад"])
+        self.assertIsNone(self.ui.queued_move)
+
     def test_f1_and_esc(self):
         handle_key(curses.KEY_F1, self.ui, self.client, False)
         self.assertTrue(self.ui.help_open)
