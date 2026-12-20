@@ -9,7 +9,9 @@
     barricade/4,
     treasure/3,
     player/10,
-    round/3 % Новый экспорт 
+    round/3,
+    item/3,
+    bomb/5
 ]).
 
 % Динамические факты игрового состояния
@@ -23,7 +25,7 @@
 :- dynamic next_item/1.
 :- dynamic winners/1.
 
-% Имя бота 
+% Имя бота (не входит в состояние сервера, не очищается)
 :- dynamic my_name/1.
 
 set_my_name(Name) :-

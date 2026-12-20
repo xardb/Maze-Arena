@@ -7,8 +7,9 @@
 
 :- use_module(knowledge).
 :- use_module(strategy).
+:- use_module(tactics).
 
-% Последняя отметка серверного времени и момент её получения clock(СерверныеМс, ЛокальныеСекунды).
+% Последняя отметка серверного времени и момент её получения clock(СерверныеМс, ЛокальныеСекунды)
 :- dynamic clock/2.
 
 note_server_time(Ms) :-
@@ -28,11 +29,23 @@ direction_command(west,  "иди на запад").
 direction_command(east,  "иди на восток").
 
 % Следующая команда бота или неудача
+% Сначала предметы затем шаг
 next_command(Now, Command) :-
     round(_, 'игра', _),
     my_name(Name),
-    player(Name, _, X, Y, _, _, Frozen, _, _, Move),
-    Now >= Frozen,
-    Now >= Move,
-    best_treasure(X-Y, _, [Direction | _]),
-    direction_command(Direction, Command).
+    player(Name, _, X, Y, _, Item, Frozen, _, _, Move),
+    (   item_command(Now, Name, ItemCommand)
+    ->  Command = ItemCommand
+    ;   Now >= Frozen,
+        Now >= Move,
+        step_direction(X-Y, Item, Direction),
+        direction_command(Direction, Command)
+    ).
+
+% Направление шага: за близким предметом (если инвентарь пуст), иначе к лучшему сокровищу
+step_direction(Pos, Item, Direction) :-
+    (   Item == 'нет',
+        item_path(Pos, [First | _])
+    ->  Direction = First
+    ;   best_treasure(Pos, _, [Direction | _])
+    ).

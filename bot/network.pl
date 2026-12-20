@@ -7,6 +7,7 @@
 :- use_module(parser).
 :- use_module(state_sync).
 :- use_module(behavior).
+:- use_module(tactics).
 
 % Подключение, регистрация и проверка начального состояния
 connect_bot(Host, Port, Name) :-
@@ -41,6 +42,9 @@ close_streams(In, Out) :-
 
 % Не отправлять команды до этого момента (get_time, секунды).
 :- dynamic idle_until/1.
+
+% Последняя отправленная игровая команда.
+:- dynamic last_command/1.
 
 run_session(In, Out, Name) :-
     reset_sync,
@@ -87,7 +91,8 @@ handle(error(Code, Text), In, Out) :-
     !,
     format('Ошибка сервера: ~s ~s~n', [Code, Text]),
     (   joined
-    ->  hold(0.3),
+    ->  note_error(Code),
+        hold(0.3),
         continue(In, Out)
     ;   true
     ).
@@ -129,7 +134,19 @@ act(Out) :-
         server_now(Now),
         next_command(Now, Command)
     ->  send_line(Out, Command),
+        retractall(last_command(_)),
+        assertz(last_command(Command)),
         hold(2.0)
+    ;   true
+    ).
+
+% Если сервер отверг использование предмета, не повторять это сразу.
+note_error(Code) :-
+    (   memberchk(Code, ["NO_ITEM", "INVALID_TARGET",
+                         "INVALID_CELL", "EFFECT_ACTIVE"]),
+        last_command(Command),
+        server_now(Now)
+    ->  note_failed(Now, Command)
     ;   true
     ).
 
