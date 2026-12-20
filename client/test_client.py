@@ -231,12 +231,23 @@ class KeyHandlingTests(unittest.TestCase):
 
         # кулдаун прошёл — отправляем один отложенный шаг
         if (self.ui.queued_move and not self.ui.gate.is_pending
-                and 2016 >= self.ui.gate.move_ready_at):
+                and 2000 >= self.ui.gate.move_ready_at):
             cmd = self.ui.queued_move
             self.ui.queued_move = None
             self.ui.gate.try_send(cmd, self.client.send_line)
         self.assertEqual(self.sent, ["иди на запад"])
         self.assertIsNone(self.ui.queued_move)
+
+    def test_key_wait_tracks_pending_move_and_its_deadline(self):
+        self.assertEqual(self.ui.key_wait_ms(1000), 100)
+        handle_key(curses.KEY_UP, self.ui, self.client, False, now_ms=1000)
+        self.assertEqual(self.ui.key_wait_ms(1000), 10)
+        handle_key(curses.KEY_RIGHT, self.ui, self.client, False, now_ms=1050)
+        self.ui.gate.handle_line("Команда выполнена 1")
+        self.ui.gate.move_ready_at = 1200
+        self.assertEqual(self.ui.key_wait_ms(1080), 100)
+        self.assertEqual(self.ui.key_wait_ms(1180), 20)
+        self.assertEqual(self.ui.key_wait_ms(1200), 0)
 
     def test_f1_and_esc(self):
         handle_key(curses.KEY_F1, self.ui, self.client, False)

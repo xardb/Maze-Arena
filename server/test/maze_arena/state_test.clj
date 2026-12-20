@@ -6,14 +6,16 @@
   (let [world (state/new-state)]
     (dosync
       (alter world assoc :phase :playing
-             :players {"alice" {:position [3 3]}
-                       "bob" {:position [5 3]}}))
+             :players {"alice" {:position [3 3] :role :player}
+                       "bob" {:position [5 3] :role :bot}}))
     (is (= :blocked (state/move! world "Alice" :north 100)))
     (is (= :ok (state/move! world "Alice" :east 100)))
     (is (= :ok (state/move! world "BOB" :west 100)))
-    (is (= :cooldown (state/move! world "Alice" :east 599)))
+    (is (= :cooldown (state/move! world "Alice" :east 499)))
+    (is (= :cooldown (state/move! world "Bob" :west 499)))
     (is (= [4 3] (get-in @world [:players "alice" :position])))
-    (is (= :ok (state/move! world "Alice" :east 600)))
+    (is (= :ok (state/move! world "Alice" :east 500)))
+    (is (= :ok (state/move! world "Bob" :west 500)))
     (is (= [5 3] (get-in @world [:players "alice" :position])))))
 
 (deftest competing-steps-award-a-treasure-once
@@ -202,9 +204,11 @@
     (is (= :frozen (state/move! world "Bot" :west 3199)))
     (is (= :cooldown (state/move! world "Bot" :west 3200)))
     (is (= :ok (state/move! world "Bot" :west 3500)))
-    (is (= 3750 (get-in @world [:players "bot" :move-at])))
+    (is (= 3700 (get-in @world [:players "bot" :move-at])))
+    (is (= :cooldown (state/move! world "Bot" :west 3699)))
+    (is (= :ok (state/move! world "Bot" :west 3700)))
     (is (= :ok (state/move! world "Bot" :west 5200)))
-    (is (= 5700 (get-in @world [:players "bot" :move-at])))))
+    (is (= 5600 (get-in @world [:players "bot" :move-at])))))
 
 (deftest bombs-arm-on-time-ignore-the-owner-and-consume-the-shield
   (let [world (ref (assoc @(state/new-state)
