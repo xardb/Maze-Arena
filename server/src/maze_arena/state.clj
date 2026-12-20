@@ -44,7 +44,7 @@
                 into (map (fn [cell] [cell (rand-nth [1 3 5])]) new-cells)))
       state)))
 
-(def ^:private item-interval 30000)
+(def ^:private item-interval 10000)
 
 (defn- spawn-item [{:keys [items next-item-at] :as state} now-ms]
   (if (expired? next-item-at now-ms)
@@ -170,7 +170,7 @@
                                 (refill-treasures now-ms))
                             entered)]
             (ref-set world
-                     (if (and value (>= score 30))
+                     (if (and value (>= score 60))
                        (finish-round collected [(:name player)] now-ms)
                        collected))
             {:events events}))))))
