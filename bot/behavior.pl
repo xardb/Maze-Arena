@@ -37,7 +37,8 @@ next_command(Now, Command) :-
     (   item_command(Now, Name, ItemCommand)
     ->  Command = ItemCommand
     ;   Now >= Frozen,
-        Now >= Move,
+        % Пауза реакции бота после серверного кулдауна.
+        Now >= Move + 50,
         step_direction(X-Y, Item, Direction),
         direction_command(Direction, Command)
     ).

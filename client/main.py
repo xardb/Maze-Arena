@@ -16,8 +16,7 @@ locale.setlocale(locale.LC_ALL, "")  # чтобы curses корректно чи
 
 from network import TcpClient
 from state import StateHandler
-from controls import (ARROW_COMMANDS, COOLDOWN_MARGIN_MS, CommandGate,
-                      MAX_INPUT_LEN, QUERY_COMMANDS)
+from controls import ARROW_COMMANDS, CommandGate, MAX_INPUT_LEN, QUERY_COMMANDS
 import ui
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
@@ -79,6 +78,14 @@ class UiState:
         self.in_help_block = False
         self.queued_move = None   # один отложенный шаг на время кулдауна
 
+    def key_wait_ms(self, now_ms):
+        """Ограничить ожидание клавиши, пока есть шаг или ответ от сервера."""
+        if self.gate.is_pending:
+            return 10
+        if self.queued_move:
+            return min(100, max(0, self.gate.move_ready_at - now_ms))
+        return 100
+
     def feed_line(self, line):
         """Перехватить строки блока Справка ... Конец справки."""
         if line == "Справка":
@@ -99,6 +106,7 @@ def request_move(command, ui_state, client, now_ms):
     """Отправить шаг сразу или отложить ровно один шаг до конца кулдауна."""
     gate = ui_state.gate
     if not gate.is_pending and now_ms >= gate.move_ready_at:
+        ui_state.queued_move = None
         gate.try_send(command, client.send_line)
     else:
         ui_state.queued_move = command
@@ -185,7 +193,6 @@ def main(screen, client, name, address):
     except AttributeError:
         pass
 
-    screen.timeout(100)  # ожидание клавиши не блокирует отрисовку
     handler = StateHandler()
     ui_state = UiState()
     closed = False
@@ -220,8 +227,8 @@ def main(screen, client, name, address):
         # синхронизируем кулдаун шага из подтверждённого состояния сервера
         gate = ui_state.gate
         own = handler.state.players.get(name)
-        if own and own["move"] > gate.move_ready_at:
-            gate.move_ready_at = own["move"] + COOLDOWN_MARGIN_MS
+        if own:
+            gate.move_ready_at = own["move"]
 
         # отправляем один отложенный шаг, как только кулдаун прошёл
         now_ms = handler.state.estimated_now_ms()
@@ -234,11 +241,13 @@ def main(screen, client, name, address):
         set_cursor(screen, ui_state.input_mode and not closed)
         ui.draw_screen(screen, name, address, closed, handler.state, ui_state)
 
+        screen.timeout(ui_state.key_wait_ms(handler.state.estimated_now_ms()))
         try:
             key = screen.get_wch()
         except curses.error:
             key = None  # таймаут ожидания — просто следующий кадр
-        if key is not None and handle_key(key, ui_state, client, closed, now_ms):
+        if key is not None and handle_key(
+                key, ui_state, client, closed, handler.state.estimated_now_ms()):
             break
 
     # вежливый выход, если соединение ещё живо

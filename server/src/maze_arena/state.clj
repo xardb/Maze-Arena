@@ -44,7 +44,7 @@
                 into (map (fn [cell] [cell (rand-nth [1 3 5])]) new-cells)))
       state)))
 
-(def ^:private item-interval 30000)
+(def ^:private item-interval 10000)
 
 (defn- spawn-item [{:keys [items next-item-at] :as state} now-ms]
   (if (expired? next-item-at now-ms)
@@ -157,7 +157,7 @@
           (< now-ms (get player :move-at 0)) :cooldown
           (or (nil? target) (items/active? (get-in state [:barricades target :expires]) now-ms)) :blocked
           :else
-          (let [interval (if (items/active? (:speed-until player) now-ms) 250 500)
+          (let [interval (if (items/active? (:speed-until player) now-ms) 200 400)
                 moved (update-in state [:players key] assoc
                                  :position target :move-at (+ now-ms interval))
                 {entered :state :keys [events]} (items/enter-cell moved key target now-ms)
@@ -170,7 +170,7 @@
                                 (refill-treasures now-ms))
                             entered)]
             (ref-set world
-                     (if (and value (>= score 30))
+                     (if (and value (>= score 60))
                        (finish-round collected [(:name player)] now-ms)
                        collected))
             {:events events}))))))
