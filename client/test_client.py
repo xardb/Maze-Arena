@@ -252,18 +252,25 @@ class KeyHandlingTests(unittest.TestCase):
         self.assertEqual(self.sent, ["иди на восток"])
         self.assertIsNone(self.ui.queued_move)
 
-    def test_item_hotkeys_send_the_existing_commands(self):
-        commands = {"1": "установи бомбу", "2": "перекрой проход",
-                    "4": "активируй щит", "5": "ускорься"}
-        for key in commands:
-            handle_key(key, self.ui, self.client, False)
+    def test_item_key_uses_the_item_in_inventory(self):
+        commands = {"бомба": "установи бомбу", "баррикада": "перекрой проход",
+                    "щит": "активируй щит", "ускорение": "ускорься"}
+        for item in commands:
+            handle_key(" ", self.ui, self.client, False, held_item=item)
             self.ui.gate.handle_line("Команда выполнена 1")
         self.assertEqual(self.sent, list(commands.values()))
+
+    def test_item_key_ignores_empty_inventory_and_old_number_keys(self):
+        handle_key(" ", self.ui, self.client, False, held_item="нет")
+        for key in "12345eE":
+            handle_key(key, self.ui, self.client, False, held_item="щит")
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.ui.input_mode)
 
     def test_item_hotkey_waits_for_ack_and_precedes_the_next_step(self):
         handle_key(curses.KEY_UP, self.ui, self.client, False)
         handle_key(curses.KEY_LEFT, self.ui, self.client, False)
-        handle_key("4", self.ui, self.client, False)
+        handle_key(" ", self.ui, self.client, False, held_item="щит")
         self.assertEqual(self.sent, ["иди на север"])
 
         self.ui.gate.handle_line("Команда выполнена 1")
@@ -275,7 +282,7 @@ class KeyHandlingTests(unittest.TestCase):
         self.assertEqual(self.sent, ["иди на север", "активируй щит", "иди на запад"])
 
     def test_freeze_hotkey_prompts_for_a_target_name(self):
-        handle_key("3", self.ui, self.client, False)
+        handle_key(" ", self.ui, self.client, False, held_item="заморозка")
         self.assertTrue(self.ui.input_mode)
         self.assertEqual(self.ui.buffer, "заморозь ")
         self.assertEqual(self.sent, [])
@@ -286,7 +293,7 @@ class KeyHandlingTests(unittest.TestCase):
 
     def test_freeze_hotkey_keeps_the_target_until_the_previous_ack(self):
         handle_key(curses.KEY_UP, self.ui, self.client, False)
-        handle_key("3", self.ui, self.client, False)
+        handle_key(" ", self.ui, self.client, False, held_item="заморозка")
         self.type_text("Bot2")
         handle_key("\n", self.ui, self.client, False)
         self.assertEqual(self.sent, ["иди на север"])
