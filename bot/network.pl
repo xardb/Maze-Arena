@@ -142,8 +142,7 @@ act(Out) :-
 
 % Если сервер отверг использование предмета, не повторять это сразу.
 note_error(Code) :-
-    (   memberchk(Code, ["NO_ITEM", "INVALID_TARGET",
-                         "INVALID_CELL", "EFFECT_ACTIVE"]),
+    (   memberchk(Code, ["NO_ITEM", "INVALID_CELL", "EFFECT_ACTIVE"]),
         last_command(Command),
         server_now(Now)
     ->  note_failed(Now, Command)

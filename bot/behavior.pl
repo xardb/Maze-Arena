@@ -33,11 +33,10 @@ direction_command(east,  "иди на восток").
 next_command(Now, Command) :-
     round(_, 'игра', _),
     my_name(Name),
-    player(Name, _, X, Y, _, Item, Frozen, _, _, Move),
+    player(Name, _, X, Y, _, Item, _, _, _, Move),
     (   item_command(Now, Name, ItemCommand)
     ->  Command = ItemCommand
-    ;   Now >= Frozen,
-        % Пауза реакции бота после серверного кулдауна.
+    ;   % Пауза реакции бота после серверного кулдауна.
         Now >= Move + 50,
         step_direction(X-Y, Item, Direction),
         direction_command(Direction, Command)

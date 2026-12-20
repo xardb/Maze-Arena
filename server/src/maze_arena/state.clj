@@ -156,7 +156,6 @@
         (cond
           (nil? player) :not-joined
           (not (playing? state now-ms)) :not-playing
-          (items/active? (:frozen-until player) now-ms) :frozen
           (< now-ms (get player :move-at 0)) :cooldown
           (or (nil? target) (items/active? (get-in state [:barricades target :expires]) now-ms)) :blocked
           :else
@@ -182,7 +181,7 @@
   (let [result (move-with-events! world name direction now-ms)]
     (if (map? result) :ok result)))
 
-(defn use-item! [world name item target now-ms]
+(defn use-item! [world name item now-ms]
   (let [key (name-key name)]
     (dosync
       (let [state @world
@@ -191,7 +190,7 @@
           (nil? player) :not-joined
           (not (playing? state now-ms)) :not-playing
           (not= item (:item player)) :no-item
-          :else (let [result (items/use-item state key item (some-> target name-key) now-ms)]
+          :else (let [result (items/use-item state key item now-ms)]
                   (if (map? result)
                     (do (ref-set world (:state result))
                         (select-keys result [:events]))

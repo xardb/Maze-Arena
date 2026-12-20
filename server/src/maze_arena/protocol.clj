@@ -50,10 +50,6 @@
       {:type :move :direction (directions (peek words))}
       (contains? item-commands normalized)
       {:type :use-item :item (item-commands normalized)}
-      (= "заморозь" (first words))
-      (if-let [[_ target] (re-matches #"(?iu:заморозь) ([A-Za-z0-9_-]{1,16})" line)]
-        {:type :use-item :item :freeze :target target}
-        {:type :format})
       (= ["покажи" "карту"] words) {:type :snapshot}
       (= ["покажи" "результаты"] words) {:type :snapshot}
       (= ["покажи" "управление"] words) {:type :help}
@@ -71,9 +67,7 @@
    :not-playing ["NOT_PLAYING" "Раунд ещё не идёт"]
    :cooldown ["COOLDOWN" "Следующий шаг пока недоступен"]
    :blocked ["BLOCKED" "Проход закрыт"]
-   :frozen ["FROZEN" "Ты заморожен"]
    :no-item ["NO_ITEM" "У тебя нет нужного предмета"]
-   :invalid-target ["INVALID_TARGET" "Нужен другой игрок"]
    :invalid-cell ["INVALID_CELL" "Клетка занята предметом или сокровищем"]
    :effect-active ["EFFECT_ACTIVE" "Эффект уже действует"]})
 
@@ -91,14 +85,15 @@
   (str "Следующий предмет " (get world :next-item-at 0)))
 
 (def ^:private item-names
-  {:bomb "бомба" :barricade "баррикада" :freeze "заморозка" :shield "щит" :speed "ускорение"})
+  {:bomb "бомба" :barricade "баррикада" :shield "щит" :speed "ускорение"})
 
-(defn- player-line [{:keys [name role position score item frozen-until shield? speed-until move-at]
-                     :or {score 0 frozen-until 0 speed-until 0 move-at 0}}]
+(defn- player-line [{:keys [name role position score item shield? speed-until move-at]
+                     :or {score 0 speed-until 0 move-at 0}}]
   (let [[x y] position]
+    ;; Preserve the retired effect's slot so the player record layout stays compatible.
     (str "Игрок " name " " (if (= :bot role) "бот" "игрок")
          " " x " " y " " score " " (get item-names item "нет")
-         " " frozen-until " " (if shield? 1 0) " " speed-until " " move-at)))
+         " 0 " (if shield? 1 0) " " speed-until " " move-at)))
 
 (defn- treasure-line [[[x y] value]]
   (str "Сокровище " x " " y " " value))
@@ -146,7 +141,6 @@
     :picked-item (str "Событие Игрок " name " подобрал предмет " (item-names detail))
     :placed-bomb (placement-event name "бомбу" detail)
     :placed-barricade (placement-event name "баррикаду" detail)
-    :froze-player (str "Событие Игрок " name " заморозил игрока " detail)
     :activated-shield (str "Событие Игрок " name " активировал щит")
     :sped-up (str "Событие Игрок " name " ускорился")
     :lost-points (str "Событие Игрок " name " потерял " detail " очков")
@@ -203,7 +197,7 @@
   ["Справка"
    "Стрелки — движение. Enter — ввод и отправка команды. Esc — отмена или закрытие справки."
    "F1 — справка. F10 — выход."
-   "1 — бомба, 2 — баррикада, 3 — заморозка (имя и Enter), 4 — щит, 5 — ускорение."
+   "Пробел — использовать предмет из инвентаря."
    "Подключись: подключись как игрок ИМЯ или подключись как бот ИМЯ."
    "Движение: иди на север, иди на юг, иди на запад, иди на восток."
    "Запросы: покажи карту, покажи результаты, покажи управление, выйди из игры."
@@ -213,9 +207,9 @@
    "Если никто не набрал 60 очков за 5 минут, побеждают лидеры по счёту. Итоги видны 15 секунд."
    "Предметы появляются каждые 10 секунд, если на карте их меньше трёх."
    "Чтобы подобрать предмет, войди на клетку с пустым инвентарём. В инвентаре одно место."
-   "Команды предметов: установи бомбу, перекрой проход, заморозь ИМЯ, активируй щит, ускорься."
+   "Команды предметов: установи бомбу, перекрой проход, активируй щит, ускорься."
    "Бомба взводится через 2 секунды и исчезает через 30. Вошедший противник теряет до 5 очков."
    "Владелец ловушку не активирует. При срабатывании она исчезает."
-   "Баррикада закрывает клетку на 10 секунд, заморозка длится 3 секунды."
-   "Щит поглощает одну бомбу или заморозку. Ускорение сокращает интервал шага до 200 мс на 5 секунд."
+   "Баррикада закрывает клетку на 10 секунд. Щит защищает от одной бомбы."
+   "Ускорение сокращает интервал шага до 200 мс на 5 секунд."
    "Конец справки"])

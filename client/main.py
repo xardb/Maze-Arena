@@ -126,7 +126,7 @@ def request_move(command, ui_state, client, now_ms):
         ui_state.queued_move = command
 
 
-def handle_key(key, ui_state, client, closed, now_ms=0):
+def handle_key(key, ui_state, client, closed, now_ms=0, *, held_item=None):
     """Обработать нажатие клавиши (int от get_wch или str). True — выход."""
     gate = ui_state.gate
 
@@ -174,9 +174,6 @@ def handle_key(key, ui_state, client, closed, now_ms=0):
                     client.send_line(command)
                 except OSError:
                     pass
-            elif command.casefold().startswith("заморозь "):
-                ui_state.queued_item = command
-                ui_state.send_queued(now_ms, client.send_line)
             elif command:
                 gate.try_send(command, client.send_line)
         elif is_backspace:
@@ -188,12 +185,9 @@ def handle_key(key, ui_state, client, closed, now_ms=0):
 
     if key in ARROW_COMMANDS:
         request_move(ARROW_COMMANDS[key], ui_state, client, now_ms)
-    elif key in ITEM_COMMANDS:
-        ui_state.queued_item = ITEM_COMMANDS[key]
+    elif key == " " and held_item in ITEM_COMMANDS:
+        ui_state.queued_item = ITEM_COMMANDS[held_item]
         ui_state.send_queued(now_ms, client.send_line)
-    elif key == "3":
-        ui_state.input_mode = True
-        ui_state.buffer = "заморозь "
     elif is_enter:
         ui_state.input_mode = True
     return False
@@ -267,7 +261,8 @@ def main(screen, client, name, address):
         except curses.error:
             key = None  # таймаут ожидания — просто следующий кадр
         if key is not None and handle_key(
-                key, ui_state, client, closed, handler.state.estimated_now_ms()):
+                key, ui_state, client, closed, handler.state.estimated_now_ms(),
+                held_item=own["item"] if own else None):
             break
 
     # вежливый выход, если соединение ещё живо
