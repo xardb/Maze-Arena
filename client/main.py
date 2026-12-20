@@ -16,7 +16,7 @@ locale.setlocale(locale.LC_ALL, "")  # чтобы curses корректно чи
 
 from network import TcpClient
 from state import StateHandler
-from controls import ARROW_COMMANDS, CommandGate, MAX_INPUT_LEN, QUERY_COMMANDS
+from controls import ARROW_COMMANDS, CommandGate, ITEM_COMMANDS, MAX_INPUT_LEN, QUERY_COMMANDS
 import ui
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")  # ник на входе
@@ -77,6 +77,20 @@ class UiState:
         self.help_open = False
         self.in_help_block = False
         self.queued_move = None   # один отложенный шаг на время кулдауна
+        self.queued_item = None  # последнее нажатие хоткея до ответа сервера
+
+    def send_queued(self, now_ms, send_line):
+        """После ответа сервера сначала отправить предмет, затем отложенный шаг."""
+        if self.gate.is_pending:
+            return
+        if self.queued_item:
+            command = self.queued_item
+            self.queued_item = None
+            self.gate.try_send(command, send_line)
+        elif self.queued_move and now_ms >= self.gate.move_ready_at:
+            command = self.queued_move
+            self.queued_move = None
+            self.gate.try_send(command, send_line)
 
     def key_wait_ms(self, now_ms):
         """Ограничить ожидание клавиши, пока есть шаг или ответ от сервера."""
@@ -171,6 +185,12 @@ def handle_key(key, ui_state, client, closed, now_ms=0):
 
     if key in ARROW_COMMANDS:
         request_move(ARROW_COMMANDS[key], ui_state, client, now_ms)
+    elif key in ITEM_COMMANDS:
+        ui_state.queued_item = ITEM_COMMANDS[key]
+        ui_state.send_queued(now_ms, client.send_line)
+    elif key == "3":
+        ui_state.input_mode = True
+        ui_state.buffer = "заморозь "
     elif is_enter:
         ui_state.input_mode = True
     return False
@@ -222,6 +242,7 @@ def main(screen, client, name, address):
         if client.is_closed and not closed:
             closed = True
             ui_state.queued_move = None
+            ui_state.queued_item = None
             ui_state.gate.on_disconnect()
 
         # синхронизируем кулдаун шага из подтверждённого состояния сервера
@@ -230,13 +251,9 @@ def main(screen, client, name, address):
         if own:
             gate.move_ready_at = own["move"]
 
-        # отправляем один отложенный шаг, как только кулдаун прошёл
         now_ms = handler.state.estimated_now_ms()
-        if (ui_state.queued_move and not closed and not gate.is_pending
-                and now_ms >= gate.move_ready_at):
-            command = ui_state.queued_move
-            ui_state.queued_move = None
-            gate.try_send(command, client.send_line)
+        if not closed:
+            ui_state.send_queued(now_ms, client.send_line)
 
         set_cursor(screen, ui_state.input_mode and not closed)
         ui.draw_screen(screen, name, address, closed, handler.state, ui_state)
